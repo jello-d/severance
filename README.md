@@ -298,8 +298,10 @@ session was the LOGIN user's uid: it could read the whole personal home and
 left its caches there, which the tools table plugged one tool at a time.
 Removing it is the last step of `docs/enclave-user.md`.
 
-Its records are `~/.config/severance/profiles/<name>`, one `key=value` per
-line:
+## Profile record (group model)
+
+A group-model enclave is a record at `~/.config/severance/profiles/<name>`,
+one `key=value` per line:
 
     work_dir=~/src/work
     work_group=work                     # optional (default: the profile name)
@@ -308,7 +310,7 @@ line:
     runner=work-runner                  # optional (default <profile>-runner)
     enclave_personal=carveout/*         # optional: sanctioned personal subtrees
 
-and its verbs:
+and its verbs, which belong to this model alone:
 
     severance init work                 # scaffold a profile record
     severance validate                  # lint records before provisioning
