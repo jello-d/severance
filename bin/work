@@ -44,24 +44,19 @@ set -eu
 self=$(command -v -- "$0" 2>/dev/null || printf '%s\n' "$0")
 
 # Locate the work-context reader. severance ships it beside us at
-# ../libexec/work-context_lib, so resolving our own real path through the
+# ../lib/work-context_lib, so resolving our own real path through the
 # install symlink finds it in the payload (~/.local/share/severance), in a
-# checkout, and in a relocated copy alike. The rest of the list is the RETIRED
-# layout and the legacy filename, kept for one release so a box mid-sweep still
-# resolves: ~/.local/libexec/severance was where the reader lived before the
-# payload conversion, and work-context.sh was its name before the _lib rename.
+# checkout, and in a relocated copy alike. That is the ONLY place it is
+# looked for (SEVERANCE_LIB is the test seam). The retired spellings
+# (~/.local/libexec/severance, the pre-_lib work-context.sh, and an
+# integrator's ~/lib/work shim) were dropped once no box carried them: a
+# package that searches an integrator's tree has stopped knowing which
+# reader it runs.
 _real=$(readlink -f -- "$self" 2>/dev/null || printf '%s\n' "$self")
-wc_lib=
-for _cand in \
-  "${SEVERANCE_LIB:-}" \
-  "${_real%/*}/../lib/work-context_lib" \
-  "$HOME/.local/libexec/severance/work-context_lib" \
-  "$HOME/lib/work/work-context_lib" \
-  "$HOME/lib/work/work-context.sh"; do
-  if [ -n "$_cand" ] && [ -r "$_cand" ]; then wc_lib=$_cand; break; fi
-done
-[ -n "$wc_lib" ] ||
-  { echo "work: work-context reader not found" >&2; exit 1; }
+wc_lib=${SEVERANCE_LIB:-${_real%/*}/../lib/work-context_lib}
+[ -r "$wc_lib" ] || {
+  echo "work: the work-context reader is missing ($wc_lib);" \
+    "reinstall severance" >&2; exit 1; }
 # share/ sits beside libexec/ in the package, and the reader needs it to find
 # the tools table. Derived from the READER we just resolved, so it follows the
 # same install symlink rather than guessing a second time.

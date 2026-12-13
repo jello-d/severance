@@ -45,6 +45,31 @@ work() {
 }
 sudo_reached() { [ -e "$T/sudo-argv" ]; }
 
+# THE READER COMES FROM THE PACKAGE AND NOWHERE ELSE. A relocated copy of
+# bin/work with no lib/ beside it must fail loud naming the path it wanted,
+# even with a reader planted at every retired spelling, including an
+# integrator's ~/lib/work shim, which bin/work used to fall back to.
+RH=$T/rh; RW=$T/relocated/bin/work
+mkdir -p "$RH/.local/libexec/severance" "$RH/lib/work" "${RW%/*}"
+cp "$WORK" "$RW"
+for f in .local/libexec/severance/work-context_lib \
+  lib/work/work-context_lib lib/work/work-context.sh; do
+  printf 'echo PLANTED; exit 98\n' > "$RH/$f"
+done
+rc=0
+out=$(env -u SEVERANCE_LIB HOME="$RH" sh "$RW" run -- true 2>&1) || rc=$?
+case "$rc $out" in
+  "1 "*"reader is missing ($T/relocated/bin/../lib/work-context_lib)"*) ;;
+  *) fail "a missing reader: rc=$rc '$out'" ;; esac
+# ...and the same copy WITH lib/ beside it resolves it from there.
+mkdir -p "$T/relocated/lib"
+cp "$WCLIB" "$T/relocated/lib/"
+rc=0
+out=$(env -u SEVERANCE_LIB HOME="$RH" WC_PROFILES_DIR="$PG" \
+  SEVERANCE_ENCLAVES_DIR="$T/none" sh "$RW" run -- true 2>&1) || rc=$?
+case $out in *PLANTED*|*"reader is missing"*)
+  fail "the reader beside work was not used: rc=$rc '$out'" ;; esac
+
 mkprof() { printf 'work_group=%s\nwork_dir=/tmp/wk-%s\n' "$2" "$1" > "$PG/$1"; }
 
 # A group we do NOT hold, so work always takes the acquire-then-re-exec path
