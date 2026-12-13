@@ -110,6 +110,7 @@ As the login user:
     work                                # enter the sole enclave
     work enter acme                     # ...naming it explicitly
     work run acme -- <cmd> ...          # run one command in it
+    work run acme --app-id <id> -- ...  # ...naming the app's unit
 
 From anywhere, as anyone:
 
@@ -198,6 +199,13 @@ number could only claim.
   knows nothing of the enclave model yet, where it always answers 0: there,
   a personal process cannot enter an enclave home at all, so the uid is the
   wall and the guard would only be a backstop.
+- **An enclave app's unit name**: a command `work run` starts with no
+  terminal runs in `app-severance-<id>@<random>.service`, in `app.slice`
+  of the enclave's user manager: systemd's desktop-application convention,
+  with `<id>` from `--app-id` (else argv[0]'s basename), escaped. The name
+  is the whole interface: a drop-in in `app-severance-.service.d/` reaches
+  every enclave app and one in `app-severance-<id>@.service.d/` one app, and
+  the cgroup tree shows what runs. severance applies no policy of its own.
 - **The relay marker**: every notification relayed out of an enclave has
   the ENCLAVE's name as its app name, the originating app's name at the
   front of the summary ("Slack: ..."), and the hint `x-severance-enclave`.

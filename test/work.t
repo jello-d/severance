@@ -228,6 +228,27 @@ pk 0
 [ "$rc" = 0 ] || fail "a polkit launch that started: rc=$rc ($err)"
 [ "$(cat "$T/pkexec-argv")" = "--user $ME-acme $LA acme -- make test" ] ||
   fail "pkexec argv: '$(cat "$T/pkexec-argv")'"
+# An app id rides through to the launcher, which names the unit with it.
+echo 0 > "$T/pkx-rc"; rm -f "$T/pkexec-argv"
+rc=0
+err=$(work run acme --app-id org.example.Chat -- chat </dev/null 2>&1 \
+  >/dev/null) || rc=$?
+[ "$rc" = 0 ] || fail "a launch with an app id: rc=$rc ($err)"
+want="--user $ME-acme $LA acme --app-id org.example.Chat -- chat"
+[ "$(cat "$T/pkexec-argv")" = "$want" ] ||
+  fail "pkexec argv with an app id: '$(cat "$T/pkexec-argv")'"
+# A missing, empty or option-like id is a usage error, never "no id": a
+# caller's unset variable must not quietly name the unit after argv[0].
+for bad in "acme --app-id -- chat" "acme --app-id -x -- chat" \
+  "acme --app-id x chat" "--app-id"; do
+  rm -f "$T/pkexec-argv"; rc=0
+  # shellcheck disable=SC2086
+  work run $bad </dev/null >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && [ ! -e "$T/pkexec-argv" ] ||
+    fail "work run $bad: rc=$rc, want a usage error"
+done
+rc=0; work run acme --app-id '' -- chat </dev/null >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] || fail "an empty app id: rc=$rc, want 2"
 # The only sudo call is the `-n` probe for cached credentials.
 [ -z "$(grep -v '^-n ' "$T/sudo-argv" 2>/dev/null)" ] ||
   fail "a polkit launch also went to sudo: $(cat "$T/sudo-argv")"

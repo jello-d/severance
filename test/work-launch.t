@@ -50,12 +50,45 @@ launch() {   # <PKEXEC_UID or -> <args...>: sets rc and err
     sh "$L" "$@" 2>&1) || rc=$?
 }
 
+# argv_is <unit-prefix> <description> <cmd...>: the recorded systemd-run
+# argv, with the unit's RANDOM instance checked for shape and then masked.
+argv_is() {
+  _up=$1 _ds=$2; shift 2
+  _got=$(cat "$T/run-argv")
+  _w="--user --quiet --collect --unit=$_up@"
+  case $_got in "$_w"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+    *) fail "systemd-run unit: $_got" ;; esac
+  _inst=${_got#"$_w"}; _inst=${_inst%%.service *}
+  [ "${#_inst}" = 8 ] || fail "the instance is not 8 hex digits: $_inst"
+  _want="$_w$_inst.service --slice=app.slice --property=ExitType=cgroup"
+  _want="$_want --property=Description=$_ds -- $*"
+  [ "$_got" = "$_want" ] || fail "systemd-run argv: $_got"
+  inst=$_inst
+}
+
 launch "$ME" acme -- make test
 [ "$rc" = 0 ] || fail "a good launch failed: rc=$rc $err"
-want="--user --quiet --collect --property=ExitType=cgroup"
-want="$want --property=Description=work: an app in enclave acme -- make test"
-[ "$(cat "$T/run-argv")" = "$want" ] ||
-  fail "systemd-run argv: $(cat "$T/run-argv")"
+# No id given: the convention's fallback, basename(argv[0]).
+argv_is app-severance-make "work: make in enclave acme" make test
+first=$inst
+launch "$ME" acme -- /usr/bin/make test
+argv_is app-severance-make "work: make in enclave acme" /usr/bin/make test
+[ "$inst" != "$first" ] || fail "two launches got one instance: $inst"
+# Given, as a desktop file id: the suffix goes, and a `-` is ESCAPED, so it
+# cannot be read as a boundary in the name.
+launch "$ME" acme --app-id my-app.desktop -- sh -c 'exec x'
+[ "$rc" = 0 ] || fail "a launch with an app id failed: rc=$rc $err"
+argv_is 'app-severance-my\x2dapp' "work: my-app in enclave acme" \
+  sh -c 'exec x'
+launch "$ME" acme --app-id org.example.Chat -- chat
+argv_is app-severance-org.example.Chat \
+  "work: org.example.Chat in enclave acme" chat
+# An id that cannot be one: refused, nothing started.
+for bad in a/b .desktop; do
+  launch "$ME" acme --app-id "$bad" -- make
+  [ "$rc" = 2 ] && [ ! -e "$T/run-argv" ] ||
+    fail "app id '$bad' was not refused: rc=$rc $err"
+done
 [ "$(cat "$T/run-env")" = "$T/ru/990 unix:path=$T/ru/990/bus" ] ||
   fail "the enclave's runtime dir and bus were not used: $(cat "$T/run-env")"
 
@@ -75,7 +108,8 @@ launch "$ME" acme -- make test
 case "$rc $err" in "1 "*"no running session"*) ;;
   *) fail "no session: rc=$rc $err" ;; esac
 mv "$T/ru/990/bus.off" "$T/ru/990/bus"
-for bad in "acme" "acme make" "acme --"; do
+for bad in "acme" "acme make" "acme --" "acme --app-id -- make" \
+  "acme --app-id x make" "acme --app-id"; do
   # shellcheck disable=SC2086
   launch "$ME" $bad
   [ "$rc" = 2 ] || fail "usage '$bad': rc=$rc"
@@ -101,9 +135,17 @@ EOF
   rc=0
   err=$(env -i PATH="$T/bin:/usr/bin:/bin" HOME="$HOME" \
     SEVERANCE_ENCLAVES_DIR="$T/enclaves" SEVERANCE_SHARE_ROOT="$T/share" \
-    PKEXEC_UID="$ME" sh "$L" acme -- \
+    PKEXEC_UID="$ME" sh "$L" acme --app-id "sevtest-$mark" -- \
     sh -c "exec setsid -f sleep $mark" 2>&1) || rc=$?
   [ "$rc" = 0 ] || fail "a real launch failed: rc=$rc $err"
+  # The REAL manager took the name and the slice: the unit is there, under
+  # its standard name, in app.slice.
+  u=$(systemctl --user list-units --all --plain --no-legend \
+    "app-severance-sevtest\\x2d$mark@*" | awk '{print $1}')
+  case $u in "app-severance-sevtest\x2d$mark@"*.service) ;;
+    *) fail "no unit under the standard name: '$u'" ;; esac
+  sl=$(systemctl --user show -p Slice --value "$u")
+  [ "$sl" = app.slice ] || fail "the unit is in '$sl', not app.slice"
   sleep 1
   pid=$(pgrep -u "$ME" -f "^sleep $mark\$" || :)
   [ -n "$pid" ] && kill $pid
@@ -114,4 +156,4 @@ else
   real=" (no user manager: real launch skipped)"
 fi
 
-pass "starts in the enclave's manager; wrong enclave or owner refused$real"
+pass "an app unit by name; wrong enclave or owner refused$real"

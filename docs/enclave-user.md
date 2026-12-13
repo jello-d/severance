@@ -370,7 +370,12 @@ Each change is a `docs/breaking-changes.md` entry.
    fallback. Nobody could be asked (no agent, failed authentication): the
    phrase "no terminal to authenticate on", which a launcher may key a
    terminal fallback on. A local polkit rule could loosen auth_admin; that
-   is the box's administrator's to keep closed.
+   is the box's administrator's to keep closed. The unit is named by systemd's
+   desktop-application convention, `app-severance-<id>@<random>.service`
+   in `app.slice`, with `<id>` from `work run --app-id` (else argv[0]), so
+   an integrator can target an enclave app by name with a drop-in and read
+   it in the cgroup tree; severance applies no policy (breaking-changes
+   23).
 2. DECIDED: registry records are written by a severance verb run as root,
    which the integrator's root-scope provisioning calls.
 3. DECIDED AND BUILT: the shared install, above.

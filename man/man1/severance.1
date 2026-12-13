@@ -11,6 +11,8 @@ severance \- kernel-enforced work/personal boundary
 .br
 .B work run
 .RI [ enclave ]
+.RB [ \-\-app\-id
+.IR id ]
 .B --
 .I command ...
 .SH DESCRIPTION
@@ -68,7 +70,7 @@ group-model profile is entered as a subshell holding its group. Bare
 is
 .BR "work enter" .
 .TP
-.B work run \fR[\fIenclave\fR] \fB-- \fICMD\fR ...
+.B work run \fR[\fIenclave\fR] [\fB\-\-app\-id \fIid\fR] \fB-- \fICMD\fR ...
 Run one command in the enclave and exit with its status. The
 .B --
 is mandatory, so no name lookup decides whether the first word is a profile.
@@ -77,6 +79,26 @@ sudo: one human prompt per launch, never kept, and the command starts in
 the enclave's running user manager and returns once started. A dismissed
 prompt exits 126. When nobody could be asked, it exits 1 saying "no
 terminal to authenticate on", a phrase a launcher may key a fallback on.
+.IP
+The unit it starts there is named by systemd's desktop-application
+convention,
+.BI app-severance- id @ random .service
+in
+.BR app.slice ,
+where
+.I id
+is
+.B \-\-app\-id
+(a desktop file id, its
+.B .desktop
+dropped) or else the basename of the command, escaped by
+.BR systemd-escape (1).
+A drop-in in
+.I app-severance-.service.d/
+reaches every enclave app, and one in
+.IB app-severance- id @.service.d/
+one app. With a terminal the command runs attached, in no unit, and the id
+is unused.
 .PP
 The enclave may be omitted only when exactly one is configured (your
 enclaves plus any group-model profiles). With two or more it is REQUIRED:

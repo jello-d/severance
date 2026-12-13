@@ -483,3 +483,42 @@ so it grants an enclave nothing but raising its own window, once. It
 crosses as untrusted data: printable ASCII, at most 256 characters,
 otherwise dropped with a log line. Nothing about an existing consumer
 changes; the enclave side simply advertises one more signal.
+
+## 23. An enclave app's unit has a standard name; `work run --app-id`
+
+A command `work run` starts WITHOUT a terminal (entry 20) ran in an
+anonymous transient unit, `run-p<pid>-i<n>.service`, so nothing could tell
+one enclave app from another or target one with a policy. It now runs in a
+unit named by systemd's desktop-application convention
+(systemd.io/DESKTOP_ENVIRONMENTS), in `app.slice`:
+
+    app-severance-<ApplicationID>@<RANDOM>.service
+
+`severance` is the launcher segment and is the same for every enclave: the
+unit's account (`user@<uid>.service` above it) already says which enclave.
+`<ApplicationID>` is the new `work run [enclave] --app-id <id> -- CMD`,
+a desktop file id with or without its `.desktop`, else the basename of the
+command's argv[0], as the convention says. It is `systemd-escape`d, so a
+`-` in it is `\x2d` and cannot split the name; an id containing `/` is
+refused. `<RANDOM>` is eight hex digits, a fresh one per launch.
+
+What a consumer can rely on, and what severance deliberately does not do:
+the NAME is the interface. Measured on systemd 259, all three of these
+drop-in directories in a user-manager search path reach such a unit, so an
+integrator targets every app, every enclave app, or one app by id, with no
+help from severance:
+
+    app-.service.d/                    every app that follows the convention
+    app-severance-.service.d/          every enclave app
+    app-severance-<id>@.service.d/     one app (the template's drop-in)
+
+and the cgroup tree under `user@<uid>.service/app.slice/` is a
+world-readable report of which enclave apps run and with what limits.
+severance knows, applies and reports no such policy.
+
+The `--slice=app.slice` is explicit because an `@` instance otherwise
+lands in a slice systemd generates per template. With a terminal, `work
+run` runs the command attached, in no unit, so the id is accepted and
+unused. Callers that pass no id keep working, with the argv[0] name; a
+caller that wraps its command (`sh -c ...`) should pass `--app-id`, or
+every launch is named `sh`.

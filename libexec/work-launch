@@ -1,8 +1,8 @@
 #!/bin/sh
 # conventions: allow -- the dashes are the launcher's own separator (syntax)
-# work-launch <enclave> -- CMD...: start CMD in an enclave's RUNNING user
-# manager. Runs AS the enclave account, started by `work run` through
-# `pkexec --user <account>` when there is no terminal to ask on
+# work-launch <enclave> [--app-id ID] -- CMD...: start CMD in an enclave's
+# RUNNING user manager. Runs AS the enclave account, started by `work run`
+# through `pkexec --user <account>` when there is no terminal to ask on
 # (docs/enclave-user.md, "Detection and entry"). Each launch is a human
 # polkit prompt; nothing is kept between launches.
 #
@@ -17,16 +17,44 @@
 # for one enclave never starts anything in another, and no other user's
 # admin password starts anything here.
 #
+# THE UNIT HAS A STANDARD NAME, systemd's desktop-application convention
+# (systemd.io/DESKTOP_ENVIRONMENTS), so an integrator can target an enclave
+# app by NAME with a drop-in, and see it in the cgroup tree, without asking
+# severance anything:
+#
+#     app-severance-<ApplicationID>@<RANDOM>.service    in app.slice
+#
+# - `severance` is the launcher segment, the same for every enclave: the
+#   account the unit runs under already says which enclave.
+# - <ApplicationID> is --app-id (the desktop file id, `.desktop` dropped),
+#   else basename(argv[0]), as the convention says. systemd-escape'd, so a
+#   `-` in it is `\x2d` and cannot split the name.
+# - `@<RANDOM>`, the convention's SERVICE form (`-<RANDOM>` is for scopes).
+#   Measured, systemd 259: `app-.service.d`, `app-severance-.service.d` and
+#   the template's `app-severance-<id>@.service.d` all apply to an instance.
+# - `--slice=app.slice` is EXPLICIT because an instance otherwise lands in
+#   a slice systemd makes per template (measured:
+#   `app-app\x2dseverance\x2dmy\x5cx2dapp.slice`), not in app.slice.
+#
 # Shipped in the SHARED install only (pkexec runs it by absolute path, as
 # the enclave account, which cannot read the owner's home).
 set -eu
 
 say() { echo "work-launch: $*" >&2; }
-[ "$#" -ge 3 ] && [ "$2" = -- ] || {
+usage() {
   # conventions: allow -- the usage prints the launcher's own separator
-  say "usage: work-launch <enclave> -- CMD..."; exit 2; }
+  say "usage: work-launch <enclave> [--app-id ID] -- CMD..."; exit 2; }
+[ "$#" -ge 1 ] || usage
 en=$1
-shift 2
+shift
+app=
+if [ "${1:-}" = --app-id ]; then
+  [ "$#" -ge 2 ] && [ -n "$2" ] || usage
+  app=$2
+  shift 2
+fi
+[ "$#" -ge 2 ] && [ "$1" = -- ] || usage
+shift
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 me=$(id -u)
@@ -38,6 +66,21 @@ owner=$(stat -c %u "$share" 2>/dev/null) || owner=
 [ -n "${PKEXEC_UID:-}" ] && [ "$owner" = "$PKEXEC_UID" ] || {
   say "refusing: only the owner of '$en' may launch into it"; exit 2; }
 
+# The application id: given, else the command's own name. A desktop file id
+# may arrive with its suffix; the convention's id is without it. A `/` has
+# no place in either, and systemd-escape would turn it into a `-`, which is
+# the one character the name's structure depends on, so it is refused.
+[ -n "$app" ] || app=${1##*/}
+app=${app%.desktop}
+case $app in
+  ''|*/*) say "refusing: '$app' is not an application id"; exit 2 ;;
+esac
+esc=$(systemd-escape -- "$app") || {
+  say "could not escape the application id '$app'"; exit 1; }
+rnd=$(od -An -N4 -tx4 /dev/urandom | tr -d ' ') && [ -n "$rnd" ] || {
+  say "could not read /dev/urandom for a unit instance"; exit 1; }
+unit=app-severance-$esc@$rnd.service
+
 rt=${SEVERANCE_RUN_USER_ROOT:-/run/user}/$me
 [ -S "$rt/bus" ] || {
   say "enclave '$en' has no running session ($rt/bus); is it lingering?"
@@ -48,5 +91,6 @@ export XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/bus"
 # process exits at once; with the default the unit then ended and systemd
 # killed the app it had just forked, silently. Measured live: two launches
 # from a bar menu started and died within a second, nothing logged.
-exec systemd-run --user --quiet --collect --property=ExitType=cgroup \
-  --property="Description=work: an app in enclave $en" -- "$@"
+exec systemd-run --user --quiet --collect --unit="$unit" --slice=app.slice \
+  --property=ExitType=cgroup \
+  --property="Description=work: $app in enclave $en" -- "$@"
