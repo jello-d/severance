@@ -1,10 +1,14 @@
-# Enclave users: one account per enclave (DESIGN, for review)
+# Enclave users: one account per enclave (DESIGN)
 
-Status: PROPOSED. Nothing here is built. It replaces the group model
-(sealed tree, transient group, separate runner account) with one dedicated
-account per enclave, and it changes published contracts, so it is written
-down for review before any code. Each decision says why; each open question
-says what would settle it.
+Status: BUILT AND LIVE, except where a section says otherwise. It replaces
+the group model (sealed tree, transient group, separate runner account) with
+one dedicated account per enclave. It was written for review before any
+code, because it changes published contracts; each part is marked BUILT as
+it lands, and the transition below says where things stand. Each decision
+says why; each open question says what would settle it.
+
+NOT BUILT: `guard` restated by uid (it still knows only the group model),
+and the CONTRACT step that removes the group model.
 
 ## Why the group model goes
 
@@ -251,7 +255,9 @@ read as personal). BUILT: `en_current`, asked before the group model.
 
 `guard` keeps its contract (exit 0 ok, 1 refuse). A personal process cannot
 enter an enclave home at all now, so the guard becomes a backstop rather than
-the wall; its rule is restated by uid.
+the wall; its rule is restated by uid. NOT BUILT: `guard` still asks only
+the group model, so under this one it always answers 0. That costs nothing
+the uid does not already refuse, which is why it has waited.
 
 ENTRY is `work`, which stays even where it is one line, because there are
 right and wrong ways to become the enclave and the machinery may grow:
@@ -272,13 +278,15 @@ right and wrong ways to become the enclave and the machinery may grow:
   NOT see it. Measured: DOCKER_HOST is set in the manager and in a unit it
   starts, and absent in a `sudo -iu` shell. So `work` BRINGS THE ENVIRONMENT
   OVER when it enters. One more reason `work` exists rather than bare sudo.
-  BUILT: `work [enter] <enclave>` and `work run <enclave> ...` run
-  `sudo -iu <account> libexec/work-session` from the SHARED install
-  (root-owned, refused otherwise); work-session reads systemd's own
-  environment.d generator, undoes its one level of quoting and exports
+  BUILT: `work [enter] <enclave>` runs `sudo -iu <account>` and `work run
+  <enclave> ...` runs `sudo -H -u <account>` (argv verbatim: `sudo -i`
+  hands the command to the login shell, which expands `$` in it), each
+  starting libexec/work-session from the SHARED install (root-owned,
+  refused otherwise). work-session runs every user environment generator
+  as the user manager would (first directory wins, an empty file masks,
+  name order, cumulative), undoes their one level of quoting and exports
   each value as data, never eval'd. Nothing personal is forwarded. With
-  no terminal and no cached credentials it refuses by name; the polkit
-  launcher path is the next piece.
+  no terminal it asks through polkit instead (open question 1, BUILT).
 
 ## Provisioning and teardown
 
@@ -321,7 +329,7 @@ in the user install. Enclave-side helpers run from /opt/severance too.
 
     severance current         this process; exits UNCHANGED; by uid
     severance enclave-of      NEW. pid|uid <N>: 0 name, 1 none, 2 unknown
-    severance guard           UNCHANGED exits; restated by uid
+    severance guard           UNCHANGED exits; by uid NOT BUILT
     severance enclaves        NEW. One line per enclave, tab-separated:
                               name, account, uid, home, share dir,
                               then sockets: display, audio, video, tray.
@@ -337,14 +345,18 @@ Each change is a `docs/breaking-changes.md` entry.
 1. EXPAND. Both models live side by side. Registry enclaves use the new
    model; existing profile records keep the group model. `current` answers
    for both (uid first, then group membership). `severance enclaves` lists
-   registry enclaves only. `work` dispatches by model.
+   registry enclaves only. `work` dispatches by model. DONE.
 2. PROVE one enclave end to end: a browser and a chat client with display,
    sound, microphone, camera and window sharing of their own windows; the
-   wall holding in BOTH directions; surviving a fresh login.
+   wall holding in BOTH directions; surviving a fresh login. UNDER WAY:
+   an enclave is live and in use on one box, each piece proven as it
+   landed, and the list has not been checked off as a whole.
 3. RETIRE the group-model enclaves with `forget`, whose teardown is
    verified, and which removes the group only once the tree is gone.
+   DONE: the group-model enclaves were retired; none was migrated.
 4. CONTRACT. Remove the seal, the runner, the tools table's env routing, the
-   group half of `current`, the profile records and the WC_* reader.
+   group half of `current`, the profile records and the WC_* reader. NOT
+   STARTED.
 
 ## Open questions
 
@@ -367,8 +379,9 @@ Each change is a `docs/breaking-changes.md` entry.
    service and still leave the camera open with the screen locked;
    PipeWire camera access through the owner's session is the intended
    successor, once Electron and Chrome support it without a flag.
-5. THE DISPLAY HELPER: language and dependencies; it is one protocol
-   request plus keeping a file descriptor open.
+5. DECIDED AND BUILT: THE DISPLAY HELPER is standard-library Python
+   speaking the Wayland wire protocol directly, so it needs no binding
+   library: it is one protocol request plus keeping a file descriptor open.
 6. BUILT: THE REPO AUDIT (`git_remote_glob`). This entry said "kept" for
    two days while nothing read the key; an integrator noticed. Now
    `severance enclave check` reports, never enforces, both directions: a

@@ -2,175 +2,162 @@
 
 A kernel-enforced work/personal boundary for a single machine. Some of your
 work is confidential (treat it as zero-data-retention); the rest of what you do
-on the box is not. severance keeps the non-confidential side from ever touching
-the confidential side, and it does so with the *kernel* (Unix groups + ACLs),
-not with a rule a tool is asked to honor.
+on the box is not. severance keeps the two sides apart with the *kernel*, not
+with a rule a tool is asked to honor.
 
-Each confidential context is a **profile** (an "enclave"): a group, a sealed
-work tree, a matching account. You enter one with `work`; a personal process,
-lacking the group, is denied by the filesystem.
+Each confidential context is an **enclave**, and each enclave is its own
+**account**: `<login-user>-<enclave>` (say `alice-acme`), in the system uid
+range, with its own 0700 home. The uid is the wall, in both directions: a
+personal process cannot read the enclave's home, and nothing the enclave runs
+can read yours or leave its caches in it. You enter one with `work`, which is
+always a human prompt.
+
+The enclave's apps run on your desktop, through a directory of NARROWED
+sockets made for that enclave alone: a restricted display, its own audio and
+video, a tray relay and a notification relay. Nothing in your session's own
+runtime directory is ever opened to it.
+
+`docs/enclave-user.md` is the design, with the measurements behind each
+decision. An older **group model** (a sealed tree plus a transient group) is
+still in the code while it is retired; see **The group model** below.
 
 ## What it does
 
-- **Seals the enclave.** The enclave's top directory is `root:<group>`, mode
-  `2770`, with a default ACL: only members of the enclave group can enter it,
-  and new files inherit the group. That one directory is the whole wall.
-- **`work`** acquires the group for a session (via `sudo -g`, a real human
-  prompt, never passwordless) and drops you into the enclave with its account
-  and environment. Nothing persists; leave and the group is gone.
-- **A per-enclave rootless-docker runner** (optional) so work containers run
-  under a locked service account whose login group *is* the enclave group,
-  reachable only through a group-gated socket, never the login user's daemon.
-- **A git identity split** so commits in the enclave use the right identity.
-- **Multi-profile**, with a `default` marker for when you do not name one.
+- **Provisions the account.** `severance enclave provision` creates the
+  system account with its own group, the `video` and `render` groups
+  (cameras and the GPU), subordinate id ranges, linger (so its user manager
+  is always up), its `environment.d`, and the share dir. Idempotent; a
+  second run changes nothing.
+- **Runs the enclave's containers as the enclave.** Rootless dockerd as a
+  root-owned SYSTEM unit, `severance-dockerd@<account>`, with its socket in
+  the account's own runtime dir. Nothing personal owns its namespaces.
+- **Narrowed desktop access**, one socket each, in
+  `/run/severance/<enclave>/`:
+  - `wayland-0`, a display socket registered through
+    `wp_security_context_manager_v1`, so the compositor offers the enclave
+    only an allowlist of protocols: no screen capture, no clipboard
+    reading, no synthetic input. The enclave sees it as
+    `WAYLAND_DISPLAY=wayland-0`, through a link in its own runtime dir.
+  - `pulse`, its audio.
+  - `pipewire-0`, its video, on the login user's one PipeWire, where a
+    WirePlumber access script shipped here shows the enclave only the
+    objects its own clients made. Screen sharing goes this way, through
+    the enclave's own portal and a window-only chooser.
+  - `enclave/tray-bus`, a private bus on which the enclave's tray items
+    are relayed to your tray.
+- **Relays notifications**, both ways: the enclave's notifications reach
+  your notification daemon with the ENCLAVE's name as the app name, and a
+  click comes back, with an activation token so the app can raise its own
+  window.
+- **`work`** enters an enclave as its account (`sudo -iu`, a real prompt),
+  bringing the enclave's environment, or runs one command there. With no
+  terminal it asks through polkit, one prompt per launch.
+- **Answers questions** for any consumer: which enclave a process is in,
+  what the enclaves are and where their sockets live.
+- **Audits git remotes**, both ways, when an enclave declares a glob: a
+  work repo in your tree, or a personal one in the enclave's.
 
 ## Install
 
     ./setup.sh install           # place the payload, link bin + man
     # ensure ~/.local/bin is on PATH
 
+    sudo sh setup.sh install --system    # the SHARED install, for enclaves
+
 `setup.sh` is the installer. It **places a copy** of the package at
 `~/.local/share/severance` (the *payload*) and links `~/.local/bin/severance`,
 `~/.local/bin/work` and the man page into it. Nothing under `~/.local` points
 back at the source tree, so a checkout can move, or a provisioner's clone be
-wiped and re-cloned, without leaving a dangling `work` or an unrunnable
-`severance guard`. See **Layout** for the shape and why it is that shape.
+wiped and re-cloned, without leaving a dangling `work`. See **Layout** for the
+shape and why it is that shape.
+
+The SHARED install is the same payload, root-owned at `/opt/severance`, and an
+enclave needs it: root runs the enclave verbs, and the enclave accounts run
+`severance` and the helpers, and none of them can read the login user's home.
+The root-run verbs REFUSE to run from any copy that is not root-owned and
+closed, because root running a file its user can edit is privilege escalation.
+Placement is decided per command: `sh setup.sh system-tools` lists the shared
+ones (`severance`); `work` is the login user's alone and stays in the user
+install. An integrator publishes each shared command as ONE link in
+`/usr/local/bin` and removes its `~/.local` copy, so it is on PATH exactly
+once. `check --system` asserts the tree is root-owned and writable by no one
+else.
 
 `severance install` is a spelling of `./setup.sh install`, kept because a
 standalone user types it. From an installed payload it refuses and says so:
 there is no source tree there to install from.
 
-`install` does **nothing else**: it configures no other tool. Nobody installing
-a work/personal boundary expects it to edit their git config, and which boxes
-get which integration is the integrator's call. severance's CLI is what it is
-integrated by; wiring a consumer to it is somebody else's job, and so is
-checking that their end of the seam works.
-
-`sudo sh setup.sh install --system` is the SHARED install: the same payload,
-root-owned at `/opt/severance`, with only the commands root and enclave
-accounts run linked there (`severance`; `sh setup.sh system-tools` lists
-them). Placement is decided per command: `work` is the login user's alone and
-stays in the user install. An integrator publishes each shared command as ONE
-link in `/usr/local/bin` and removes its `~/.local` copy, so it is on PATH
-exactly once. `check --system` asserts the tree is root-owned and writable by
-no one else, because root runs it.
+`install` does **nothing else**: it configures no other tool. Which boxes get
+which integration is the integrator's call, and wiring a consumer to
+severance's CLI is that consumer's job.
 
 `./setup.sh uninstall` removes the links and the payload, and reports what it
-kept (your records, and the sealed trees, which are kernel state no uninstall
-can undo). `./setup.sh paths` prints every root the package owns, one
+kept. `./setup.sh paths` prints every root the package owns, one
 `KIND<TAB>PATH` per line.
 
 ## Use
 
-    severance init work                 # scaffold a profile record
-    $EDITOR ~/.config/severance/profiles/work   # set work_dir, ...
-    severance seal                      # provision the wall (prompts for sudo)
-    severance runner                    # provision the rootless-docker runner
-    severance check                     # audit; non-zero on drift
+As root, from the shared install:
 
-    work                                # enter the (sole/default) enclave
-                                        # (a registry enclave is entered AS
-                                        #  its account, via sudo -i)
-    work enter <profile>                # ...naming it explicitly
-    work run -- <cmd> ...               # run one command in it
-    work run <profile> -- <cmd> ...     # ...in a named enclave
+    severance enclave add acme owner=alice    # declare it in the registry
+    severance enclave provision acme          # make it real
+    severance enclave check                   # audit; non-zero on drift
+    severance forget acme                     # retire it (home kept)
+    severance forget acme --purge             # ...and delete home and record
 
+As the login user:
+
+    work                                # enter the sole enclave
+    work enter acme                     # ...naming it explicitly
+    work run acme -- <cmd> ...          # run one command in it
+
+From anywhere, as anyone:
+
+    severance enclaves                  # the registry, with socket paths
     severance current                   # which enclave is this process in?
-    severance enclave-of pid "$PID"     # ...another process, from anywhere
-    severance enclave-of uid "$UID"     # ...an account, from anywhere
+    severance enclave-of pid "$PID"     # ...another process
+    severance enclave-of uid "$UID"     # ...an account
 
-With several profiles, mark the active one:
+`forget` is verified, not announced: it stops the enclave's docker unit and
+user manager, waits for the account's processes to exit, removes the account
+and asks passwd whether it is gone. A freed uid is reissued to the next
+account created, so a plain `forget` keeps the home renamed
+`<home>.retired-<stamp>` and owned by root; `--purge` deletes it. Nothing here
+runs `rm -rf` on a computed path.
 
-    severance list                      # '*' marks the default
-    severance use work                  # set the default
-    work enter otherjob                 # or name one explicitly
+## The enclave record
 
-Health, and tearing one down:
+`/etc/severance/enclaves/<name>`, root-owned and world-readable, because
+`current` must give the same answer whoever asks, and an enclave account
+cannot read the login user's home. One `key=value` per line, parsed and never
+sourced, and written by `severance enclave add`, which validates it with the
+same reader every consumer uses:
 
-    severance doctor                    # whole-boundary health, one report
-    severance validate                  # lint records before provisioning
-    severance forget work               # tear down a profile's runner
-    severance forget work --purge       # ...also drop the record (tree stays)
+    owner=alice                    # REQUIRED: the login user it belongs to
+    git_remote_glob=*acme*         # optional: the repo audit
+    docker=yes                     # optional, default yes
 
-`--purge` never deletes the work tree. It removes the group only once that tree
-is gone and nothing else uses the group: a freed gid is handed to the next
-group created, so deleting it under a live tree would give the tree away.
-Retiring an enclave completely is therefore: move out what you keep, delete
-the tree (`sudo rm -rf` it, by its literal path), then `forget --purge`.
+The account (`<owner>-<name>`), its home and its share dir DERIVE from the
+name and owner, so they are not stored twice; the uid is read from passwd,
+never recorded. Key on the NAME, which survives a re-provision; the uid
+behind it may not.
 
-## Profile record
-
-`~/.config/severance/profiles/<name>`, one `key=value` per line:
-
-    work_dir=~/src/work
-    work_group=work                     # optional (default: the profile name)
-    claude_config=~/.claude-work        # optional: default is inside the seal,
-                                        #   at <work_dir>/.config/claude
-    git_remote_glob=*work*              # optional: repo-consistency audit
-    runner=work-runner                  # optional (default <profile>-runner)
-    enclave_personal=carveout/*         # optional: sanctioned personal subtrees
-
-An enclave has exactly **one name**: the record's filename. It is the identity
-`severance current` publishes, it derives `work_group`, and it is a path
-component. There is no separate display name, so an enclave that wants a
-different prompt sets `PS1` in its own `<work_dir>/.workrc`, which `work`
-sources last. A display preference belongs with the enclave, not in the
-boundary's record.
-
-A profile name is the enclave's **published identity**: the group name, a path
-component, and the token `severance current` hands to consumers that use it as
-a socket name or namespace. So it is linted as a **DNS label** (`a-z`, `0-9`,
-hyphen; no leading or trailing hyphen; 63 max), the intersection every one of
-those uses accepts. Underscore is deliberately rejected even though it is legal
-in a Unix group, so a name cannot provision cleanly and then be refused
-downstream.
-
-`work_group` derives from that name, so an enclave has ONE name rather than the
-same name stored twice where the two can drift. Set the key only when you need
-a group a DNS label cannot spell; `severance validate` warns when the two
-differ. Likewise `claude_config` derives from `work_dir`, so the work account
-lands behind the same gate as everything else.
-
-## Per-tool config: a table, not code
-
-Work-scoped tools keep their credentials under the enclave config root
-(`<work_dir>/.config/<tool>`), so one seal covers every credential store.
-*Which* tools, and which of them get an explicit belt-and-braces seal, is
-**data**:
-
-    # share/tools: severance's defaults
-    # tool     env                  dir      seal
-    claude     CLAUDE_CONFIG_DIR    claude   no
-    gemini     GEMINI_CLI_HOME      gemini   yes
-    codex      CODEX_HOME           codex    no
-    gcloud     CLOUDSDK_CONFIG      gcloud   yes
-
-Every case is the same four fields, so adding a tool is a line rather than a
-plugin API with discovery, an env contract and exit-code classification. A
-table also makes gaps legible: `gcloud` shipped with a sealed dir and no
-variable, invisible while the same fact lived in two files. The variable is a
-**base**: a launcher that selects per-profile overrides it at exec, and the
-base is what a *bare* invocation in a work session gets, so it is what keeps a
-direct call from falling back to the personal dir. `-` means route nothing.
-
-Ownership follows `/etc/profile` and `/etc/profile.d`. severance ships and owns
-`share/tools`; an integrator adds its own tools in its **own** drop-in under
-`~/.config/severance/tools.d/`, read in name order after the defaults. So
-severance can rewrite its defaults without clobbering anyone, nobody edits a
-file they do not own, and a later row may correct an earlier one rather than
-forcing a fork. A row whose tool is not installed is skipped for sealing.
+The name is the enclave's **published identity**: an account name component,
+a path component and the token `severance current` hands to consumers that use
+it as a socket name or namespace. So it is linted as a **DNS label** (`a-z`,
+`0-9`, hyphen; no leading or trailing hyphen; 63 max), the intersection every
+one of those uses accepts.
 
 ## Two commands, one job each
 
 **`severance`** is the boundary: declare it, provision it, audit it, and answer
-questions about it. Config, admin, and query. Every non-human consumer talks to
-this binary and only this binary.
+questions about it. Every non-human consumer talks to this binary and only
+this binary.
 
-**`work`** is the one privileged action: acquire the group and hand a human a
-session, or run one command in it. It is the sole sudo entry point, and it
-answers no questions. "Which enclave is this process in" is `severance
-current`, not `work current`, so an integrator needs to know about one command
-rather than two.
+**`work`** is the one privileged action a human takes: become the enclave and
+hand back a session, or run one command there. It answers no questions.
+"Which enclave is this process in" is `severance current`, not `work
+current`, so an integrator needs to know about one command rather than two.
 
 ### Machine interface
 
@@ -188,99 +175,172 @@ number could only claim.
 
 - `severance current`: the enclave THIS process is in, on stdout, or
   nothing. A process whose real uid is a registry enclave's account answers
-  first (the enclave-user model); otherwise the group model is asked.
-  Exit **0** answered (empty output means "not in an enclave", which is not an
-  error); **2** could not answer.
+  first; otherwise the group model is asked. Exit **0** answered (empty
+  output means "not in an enclave", which is not an error); **2** could not
+  answer, including when a record that could be this account's does not
+  parse, so a broken record cannot make a work process read as personal.
 - `severance enclave-of pid <PID>` and `severance enclave-of uid <UID>`:
   the same question about ANOTHER process or an account, runnable by anyone
   from anywhere. One contract for both: exit **0** and the enclave's name;
   **1**, silent, when in none; **2** could not answer (a bad argument, no
   such process, or an unreadable enclave record). The `pid`/`uid` keyword is
-  required, since both are plain numbers. Key on the NAME: an enclave can
-  get a new uid when it is re-provisioned.
-- `severance guard`: exit 0 ok, 1 refuse; the message goes to stderr.
-- `severance enclaves`: the enclave REGISTRY (`/etc/severance/enclaves`),
-  one line per enclave, TAB-separated: name, account, uid (`-` until the
-  account exists), home, share dir, then the enclave's sockets as absolute
-  paths: display, audio, video, tray. Columns are only ever APPENDED, so
-  take fields by number. Exit **0** means the list is complete;
-  **1** means a record could not be read (named on stderr) while the
-  readable ones are still printed, so a consumer must not act on it as a
-  complete list. Part of the one-account-per-enclave model being built
-  (`docs/enclave-user.md`); nothing provisions those accounts yet.
-
-There is deliberately nothing else. `show --shell` (an eval-able dump of every
-`WC_*`) was advertised here as a third stable contract and had no consumers at
-all: mux and valet-key both reach severance through `current` and `guard`,
-which are one word and one exit code. A twelve-variable promise nobody used is
-not free, because it pins every internal name in the reader as public API.
-Exported internals are not an interface. It is retired; `severance show`
-remains as a human report for debugging a record.
+  required, since both are plain numbers.
+- `severance enclaves`: the enclave REGISTRY, one line per enclave,
+  TAB-separated: name, account, uid (`-` until the account exists), home,
+  share dir, then the enclave's sockets as absolute paths: display, audio,
+  video, tray. A socket exists only while its side serves it. Columns are
+  only ever APPENDED, so take fields by number. Exit **0** means the list
+  is complete; **1** means a record could not be read (named on stderr)
+  while the readable ones are still printed, so a consumer must not act on
+  it as a complete list.
+- `severance guard`: exit 0 ok, 1 refuse; the message goes to stderr. It
+  refuses a process inside a group-model work tree without that group. It
+  knows nothing of the enclave model yet, where it always answers 0: there,
+  a personal process cannot enter an enclave home at all, so the uid is the
+  wall and the guard would only be a backstop.
+- **The relay marker**: every notification relayed out of an enclave has
+  the ENCLAVE's name as its app name, the originating app's name at the
+  front of the summary ("Slack: ..."), and the hint `x-severance-enclave`.
+  So anything carrying an enclave's name came through the relay and is that
+  enclave's work, whatever the app.
 
 `current` is a value, not a predicate, so a caller does
 `p=$(severance current)` and tests `[ -n "$p" ]`. There is deliberately no
 separate predicate verb, so the two can never disagree.
 
 Not being in an enclave is not an error, so it is empty output and exit 0. But
-being *unable to tell* is: a mangled pid that silently printed nothing would
+being *unable to tell* is: a mangled answer that silently printed nothing would
 report a process which IS behind the boundary as personal, and a caller testing
 only `[ -n "$p" ]` would believe it. A false negative on a ZDR wall is the one
 direction this must never fail in, so an unanswerable question exits 2.
 
 ## Integrations
 
-- **Credential routers / session managers**: anything that needs to know which
-  enclave a process is in calls `severance current`, and anything that needs to
-  be refused calls `severance guard`. That is the whole surface.
+severance ships NO adapter, hook or shim for any consumer. Its CLI is the
+interface: anything that needs to know which enclave a process is in calls
+`severance current`, and a consumer with a hook directory drops in a one-line
+executable that does. That file lives on the integrator's side because it
+describes THEIR box, and severance does not place or audit it.
 
-  severance ships NO adapter, hook or shim for any of them. Its CLI is the
-  interface: a consumer with a hook directory drops in a one-line executable
-  that calls `severance current` or `severance guard`, and that file lives on
-  the integrator's side because it describes THEIR box. severance does not
-  place it and does not audit it, because reading and grading another tool's
-  config is the same shape as writing it, and only that tool can tell an
-  answer from a failure on its own seam. It checks its own end and stops there.
+What a box needs from its integrator for the desktop half to work, each
+because it changes something severance does not own:
+
+- **The compositor** must support `wp_security_context_manager_v1` and give
+  the `severance` sandbox engine its allowlist, and, for sharing a screen,
+  a capture source that draws only the enclave's windows. Until it does,
+  an enclave gets NO display: there is no fallback that opens the socket
+  unrestricted. `severance-display` says so and exits 3.
+- **PipeWire** must be started on the config
+  `libexec/severance-pipewire-conf` renders, IMMEDIATELY before it starts,
+  because PipeWire refuses to start at all when a socket's directory is
+  missing. On any error the helper writes the stock config, so the login
+  user keeps sound and enclaves lose only video.
+- **WirePlumber** must load `share/wireplumber` (the access script and its
+  fragment) in the login user's session. Without it a tagged client is
+  granted nothing: it fails closed.
+- **A polkit authentication agent** in the session, for `work run` with no
+  terminal.
+- **Which portal backend serves which interface** (`portals.conf`) is a
+  desktop choice; `enclave check` asserts only that ScreenCast goes to wlr.
 
 ## Layout
 
     bin/severance       management + provisioning CLI (self-locating)
     bin/work            the enclave-entry command
-    lib/                the implementation, all SOURCED (work-context reader,
-                        seal, runner, check, ZDR guard, profile mgmt)
-    share/              the generic enclave note, the runner relay unit,
-                        and tools (the per-tool config table)
+    lib/                the implementation, all SOURCED
+    libexec/            helpers it runs: work-session and work-launch
+                        (entry), severance-display, -notify, -tray,
+                        -share-chooser and -pipewire-conf (the desktop)
+    share/units/        the system and user unit templates
+    share/wireplumber/  the video access script and its fragment
+    share/              also the enclave note, and the group model's
+                        runner unit and tools table
     man/man1/           the man page
     setup.sh            the installer
 
-Installed, those four directories are **copied** into one payload tree, with
-links into it:
+Installed, those directories are **copied** into one payload tree, with links
+into it:
 
-    ~/.local/share/severance/{bin,lib,share,man}      the payload (a COPY)
+    ~/.local/share/severance/{bin,lib,libexec,share,man}   the payload (a COPY)
     ~/.local/bin/severance              -> <payload>/bin/severance
-    ~/.local/bin/work                  -> <payload>/bin/work
+    ~/.local/bin/work                   -> <payload>/bin/work
     ~/.local/share/man/man1/severance.1 -> <payload>/man/man1/severance.1
 
+    /opt/severance/share/severance/...  the shared payload (root-owned)
+    /usr/local/bin/severance            the one published link (integrator)
+
 `bin/severance` finds its own `lib` and `share` by resolving its real path
-and reading them as siblings. That is the one mechanism, and it is why all four
-directories must live inside the one payload: it resolves identically in a
+and reading them as siblings. That is the one mechanism, and it is why every
+directory must live inside the one payload: it resolves identically in a
 checkout, in the payload, and in a relocated copy, with no path looked up by
 name. The nested `<payload>/share` is the cosmetic cost of that invariant.
 
+At runtime an enclave adds:
+
+    /etc/severance/enclaves/<name>      the record
+    /home/<account>                     its home, 0700
+    /run/severance/<name>/              the share dir, <login>:<account> 0710
+    /etc/systemd/system/severance-dockerd@.service   while any wants docker
+
 There is deliberately **no** `~/.local/libexec/severance`. That root is retired;
 `setup.sh install` removes it, and `setup.sh check` fails while one survives,
-because it is the path integrators were told to source the reader from. If you
-source the work-context reader it is now at
-`<payload>/lib/work-context_lib`: **find it, do not hardcode it**
-(`docs/breaking-changes.md` has the search snippet and the reason).
+because it is the path integrators were told to source the reader from.
+
+## The group model (being retired)
+
+Before one account per enclave, an enclave was a Unix group: a work tree
+`root:<group>` mode `2770` with a default ACL, entered by `work` acquiring the
+group for a session through `sudo -g`, with a separate runner account for
+rootless docker and a git identity split. It still works and is still
+covered by the tests, so `severance current`, `work` and `check` answer for
+both models during the transition. It is being retired because the work
+session was the LOGIN user's uid: it could read the whole personal home and
+left its caches there, which the tools table plugged one tool at a time.
+Removing it is the last step of `docs/enclave-user.md`.
+
+Its records are `~/.config/severance/profiles/<name>`, one `key=value` per
+line:
+
+    work_dir=~/src/work
+    work_group=work                     # optional (default: the profile name)
+    claude_config=~/.claude-work        # optional: default inside the seal
+    git_remote_glob=*work*              # optional: repo-consistency audit
+    runner=work-runner                  # optional (default <profile>-runner)
+    enclave_personal=carveout/*         # optional: sanctioned personal subtrees
+
+and its verbs:
+
+    severance init work                 # scaffold a profile record
+    severance validate                  # lint records before provisioning
+    severance seal                      # provision the wall (prompts for sudo)
+    severance runner                    # provision the rootless-docker runner
+    severance check                     # audit; non-zero on drift
+    severance doctor                    # whole-boundary health, one report
+    severance list | show | use         # records and the default marker
+    severance forget work [--purge]     # tear down the runner (and record)
+
+`share/tools` is its per-tool config table: which tools keep their
+credentials under `<work_dir>/.config/<tool>`, by which variable, and which
+get an explicit seal. An integrator adds rows in its own drop-in under
+`~/.config/severance/tools.d/`. Under the enclave model the account's own home
+does that job, and the table goes with the group model.
+
+`--purge` never deletes a group-model work tree. It removes the group only
+once that tree is gone and nothing else uses the group: a freed gid is handed
+to the next group created, so deleting it under a live tree would give the
+tree away.
 
 ## Safety notes
 
-- The wall is the kernel. `.ignore` files, permission lists, and git config are
-  NOT the boundary; never rely on them for it.
-- The enclave group is TRANSIENT: the login user is never a permanent member,
-  only a per-session one. `severance check` refuses if that is violated.
-- Entering the enclave is always a human sudo prompt. There is deliberately no
-  passwordless `work`.
+- The wall is the kernel. `.ignore` files, permission lists, and git config
+  are NOT the boundary; never rely on them for it.
+- Entering an enclave is always a human prompt, sudo with a terminal and
+  polkit without one, and never kept. There is deliberately no passwordless
+  `work`.
+- Root runs only the root-owned shared install; the root verbs refuse
+  anything else.
+- The display has no unrestricted fallback, and the video socket fails
+  closed without its access script.
 
 ## Development
 
@@ -294,6 +354,14 @@ itself with an `ok` or `FAIL` line; one that exits without a verdict (a
 syntax error, a missing command) is reported by name as `ABORT`, because
 "aborted before it could assert anything" and "passed" must not look alike.
 
+The enclave verbs are driven unprivileged through documented seams: a scratch
+registry (`SEVERANCE_ENCLAVES_DIR`), `SEVERANCE_DRYRUN=1`, and scratch home
+and share roots, so a test never creates an account. The desktop helpers are
+proven against private instances: a private PipeWire with a stock WirePlumber
+(`test/pipewire-access.t`), private buses for the notification and tray
+relays, and the work launcher against the real user manager with a harmless
+command.
+
 One test is gated on real root AND an explicit opt-in, because it creates a
 group and drops to another account:
 
@@ -301,24 +369,10 @@ group and drops to another account:
 
 `env`, not `sudo -E`: many sudoers refuse -E, and the failure is silent in the
 worst way: the opt-in is stripped, the test skips, and it still prints `ok`.
-It proves the claim nothing else can reach: a non-member cannot traverse, list,
-or read inside a sealed tree; a member can; and a file born inside inherits the
-wall.
+It proves the group model's claim nothing else can reach: a non-member cannot
+traverse, list, or read inside a sealed tree; a member can; and a file born
+inside inherits the wall.
 
-`test/seal-real.t` provisions a REAL wall: actual chown/chmod/setfacl,
-audited by the real `stat` and `getfacl` with nothing stubbed, inside a
-`bubblewrap` user namespace, and SKIPS itself where bubblewrap or user
-namespaces are unavailable. It cannot prove the one thing that needs a second
-identity (that a non-member is DENIED), which is why `wall-privileged.t`
-above exists. Only a single id is mapped, root inside bypasses the permission
-bits the wall is made of, and mapping a range needs `newuidmap` through a user
-namespace many systems deny unprivileged processes.
-
-Everything else is rootless. Where a privileged path cannot be run, its PURE
-parts are pulled out and driven directly rather than left uncovered: the
-runner's derived paths, the tmpfiles line that decides who can traverse to the
-docker socket, and the relay unit's `group=` substitution are all plain text
-computed before any `sudo`, and `test/runner-unit.t` checks them. The runner's
-apply itself (it creates a system account, subordinate id ranges, linger and
-`--user` units) is the one thing with no coverage, because running it would
-mutate the machine under test.
+`test/seal-real.t` provisions a REAL group-model wall inside a `bubblewrap`
+user namespace, and SKIPS itself where bubblewrap or user namespaces are
+unavailable.

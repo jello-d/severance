@@ -1,4 +1,4 @@
-.TH SEVERANCE 1 "2026-08" "severance" "User Commands"
+.TH SEVERANCE 1 "2026-12" "severance" "User Commands"
 .SH NAME
 severance \- kernel-enforced work/personal boundary
 .SH SYNOPSIS
@@ -7,28 +7,35 @@ severance \- kernel-enforced work/personal boundary
 .RI [ args ]
 .br
 .B work
-.RI [ "enter " [ profile ]]
+.RI [ "enter " [ enclave ]]
 .br
 .B work run
-.RI [ profile ]
+.RI [ enclave ]
 .B --
 .I command ...
 .SH DESCRIPTION
 .B severance
 provisions and audits a kernel-enforced boundary between confidential
 (zero-data-retention) work and everything else on a single machine. Each
-confidential context is a
-.I profile
-(an enclave): a Unix group, a sealed work tree owned
-.BR root:<group> " mode " 2770
-with a default ACL, and a matching account. A personal process, lacking the
-group, is denied entry by the filesystem, not by convention.
+confidential context is an
+.IR enclave ,
+and each enclave is its own account,
+.IR <owner>-<enclave> ,
+in the system uid range with its own mode 0700 home. The uid is the wall, in
+both directions: a personal process cannot read the enclave's home, and
+nothing the enclave runs can read the owner's.
+.PP
+The enclave's applications run on the owner's desktop through a directory of
+narrowed sockets made for that enclave alone,
+.IR /run/severance/<enclave>/ :
+a restricted display, its own audio and video, a tray relay and a
+notification relay. Its containers run under a rootless dockerd that runs as
+the enclave account.
 .PP
 .B work
-enters an enclave: it acquires the group for the session via a human
+enters an enclave as its account, through a human
 .BR sudo (8)
-prompt and runs a shell (or one command) with the enclave's account and
-environment. Nothing persists.
+prompt (or polkit, with no terminal), and runs a shell or one command there.
 .PP
 .B severance
 answers questions about the boundary;
@@ -37,6 +44,13 @@ performs the one privileged action and answers none. "Which enclave is this
 process in" is
 .BR "severance current" ,
 so an integrator needs to know about one command rather than two.
+.PP
+An older
+.I group model
+(a profile: a Unix group, a work tree owned
+.BR root:<group> " mode " 2770
+with a default ACL, entered by acquiring the group) is still supported while
+it is retired. The commands that belong only to it are marked below.
 .SH WORK
 .B work
 takes a closed verb set, an optional profile in a fixed slot, and
@@ -44,14 +58,17 @@ takes a closed verb set, an optional profile in a fixed slot, and
 before any command. Nothing is guessed: the verb and the profile may both be
 omitted, but an unrecognised word is a usage error rather than a command.
 .TP
-.B work \fR[\fBenter \fR[\fIprofile\fR]]
-Enter the enclave and run an interactive shell in its tree, with its group,
-account and prompt. Bare
+.B work \fR[\fBenter \fR[\fIenclave\fR]]
+Enter the enclave and run an interactive login shell as its account, with
+the enclave's environment brought over (a
+.B "sudo -i"
+shell does not otherwise see it). Nothing personal is forwarded. A
+group-model profile is entered as a subshell holding its group. Bare
 .B work
 is
 .BR "work enter" .
 .TP
-.B work run \fR[\fIprofile\fR] \fB-- \fICMD\fR ...
+.B work run \fR[\fIenclave\fR] \fB-- \fICMD\fR ...
 Run one command in the enclave and exit with its status. The
 .B --
 is mandatory, so no name lookup decides whether the first word is a profile.
@@ -61,7 +78,7 @@ the enclave's running user manager and returns once started. A dismissed
 prompt exits 126. When nobody could be asked, it exits 1 saying "no
 terminal to authenticate on", a phrase a launcher may key a fallback on.
 .PP
-The profile may be omitted only when exactly one is configured (your
+The enclave may be omitted only when exactly one is configured (your
 enclaves plus any group-model profiles). With two or more it is REQUIRED:
 .B work
 refuses and lists them. The default marker set by
@@ -86,7 +103,7 @@ from an installed payload it refuses, because there is no source tree there to
 install from.
 .TP
 .B list
-List provisioned profiles;
+(Group model.) List provisioned profiles;
 .B *
 marks the resolved default.
 .TP
@@ -94,9 +111,11 @@ marks the resolved default.
 Print the profile name of the enclave THIS process is in, or nothing. This is
 a value, not a predicate, so a caller tests the output for emptiness. Exit 0
 means ANSWERED, and empty output then means "not in an enclave", which is not
-an error. Exit 2 means it could NOT answer. It SCANS every provisioned
-profile rather than resolving one, so a process in a non-default profile's
-group is still reported. Where nested enclaves leave a process holding
+an error. Exit 2 means it could NOT answer, including when a record that
+could be this account's does not parse, so a broken record cannot make a
+work process read as personal. A process whose real uid is an enclave's
+account is answered first; otherwise the group model is asked, which SCANS
+every provisioned profile, and where nested enclaves leave a process holding
 several groups, the innermost wins: the group
 .BR "sudo -g" " made primary."
 It takes no argument: asking about another process is
@@ -125,30 +144,72 @@ Exit 0 means the list is complete; exit 1 means a record could not be read
 (named on stderr) while the readable ones are still printed, so the list
 must not be acted on as complete.
 .TP
+.BI "enclave add " "name " owner= "user " \fR[ key=val \fR...]
+Declare an enclave in the registry, or update its record. The record is
+validated by the same reader every consumer uses before it is swapped in, so
+the registry never holds an unparseable one. Keys:
+.B owner
+(required),
+.B git_remote_glob
+and
+.BR docker =yes|no
+(default yes). Run as root.
+.TP
+.BI "enclave provision" " [name...]"
+Make declared enclaves real: the account with its own group and the
+.B video
+and
+.B render
+groups, subordinate id ranges, its
+.IR environment.d ,
+linger, the share dir, the docker unit, and the user units for the display,
+the relays and the runtime link. Idempotent. Run as root.
+.TP
+.BI "enclave check" " [name...]"
+Audit enclaves; non-zero on drift. With
+.B git_remote_glob
+set it also reports, never enforces, a repo matching the glob in the
+owner's
+.I ~/src
+and one not matching it in the enclave's.
+.PP
+The root-run
+.B enclave
+verbs and the enclave
+.B forget
+refuse to run from any install that is not root-owned and closed: root runs
+only the shared install
+.RB ( "sudo sh setup.sh install --system" ).
+.TP
 .B guard
-Exit 1, with a message on stderr, when the process is inside a work tree
-WITHOUT the enclave group; else exit 0. The kernel wall is the real
-enforcement; this is the fail-loud reminder, called by whatever needs to be
-refused before it touches work files.
+Exit 1, with a message on stderr, when the process is inside a group-model
+work tree WITHOUT its group; else exit 0. It knows nothing of the enclave
+model yet, where it always answers 0: a personal process cannot enter an
+enclave home at all. The kernel wall is the real enforcement; this is the
+fail-loud reminder, called by whatever needs to be refused before it touches
+work files.
 .TP
 .BI show " [profile]"
+(Group model.)
 Print the resolved settings for a profile (or the default). A HUMAN report for
 debugging a record: read it, do not parse it.
 .TP
 .BI use " profile" "\fR|\fB --clear"
+(Group model.)
 Set (or clear) the default-profile marker. It names the active profile for
 readers that need one; it never chooses an enclave for
 .BR work .
 .TP
 .BI init " name " [key=val ...]
-Scaffold a new profile record under
+(Group model.) Scaffold a new profile record under
 .IR ~/.config/severance/profiles/ .
 .TP
 .BI seal " [profile...]"
+(Group model.)
 Provision the boundary (group, sealed tree + ACLs, git identity). Privileged.
 .TP
 .BI runner " [profile...]"
-Provision the per-enclave rootless-docker runner. Privileged.
+(Group model.) Provision the per-enclave rootless-docker runner. Privileged.
 .TP
 .BI forget " profile " \fR[ \fB\-\-purge \fR]
 Decommission a profile: tear down its runner (reversible). With
@@ -169,10 +230,13 @@ created.
 deletes the home and the record instead. Run as root.
 .TP
 .BR check " [" \-\-seal | \-\-runner ]
+(Group model; enclaves have
+.BR "enclave check" .)
 Audit the live boundary; non-zero on drift. Bare checks both and validates the
 records.
 .TP
 .BI validate " [profile]"
+(Group model.)
 Lint profile records (parse, valid group, work_dir a subdir) before they
 provision.
 .TP
@@ -197,6 +261,21 @@ points back at a source tree.
 .B "./setup.sh paths"
 prints every root the package owns.
 .TP
+.I /opt/severance/
+The SHARED install: the same payload, root-owned, for root and the enclave
+accounts. An integrator publishes
+.B severance
+from it as one link in
+.IR /usr/local/bin .
+.TP
+.I /etc/severance/enclaves/<name>
+Enclave records (key=value), root-owned and world-readable.
+.TP
+.I /run/severance/<name>/
+An enclave's share dir, owned by the owner with the enclave account's group,
+mode 0710: the sockets listed by
+.BR "severance enclaves" .
+.TP
 .I ~/.local/libexec/severance/
 RETIRED. It was the published location of the work-context reader;
 .B install
@@ -206,7 +285,7 @@ fails while one survives. The reader is now
 .IR <payload>/lib/work-context_lib .
 .TP
 .I ~/.config/severance/profiles/<name>
-Profile records (key=value).
+Group-model profile records (key=value).
 .TP
 .I ~/.config/severance/default
 The active-profile marker (written by
@@ -222,11 +301,16 @@ Select a profile (overridden by an explicit argument).
 .B SEVERANCE_PROFILES_DIR
 Override the profiles directory (a host points this at its records).
 .SH MACHINE INTERFACE
-.B current
+.BR current ,
+.BR enclave-of ,
+.B enclaves
 and
 .B guard
 are the STABLE contracts consumed by other tools: their output shape and exit
-codes do not change silently. A change to either is a BREAKING change, recorded
+codes do not change silently. So is the notification relay's marker: a
+notification relayed out of an enclave carries the ENCLAVE's name as its app
+name, the originating app's name at the front of its summary, and the hint
+.BR x-severance-enclave . A change to either is a BREAKING change, recorded
 in docs/breaking-changes.md, and a retired spelling fails loud rather than
 being quietly aliased. Every other command is a human report or a mutation and
 is free to change its wording.
@@ -239,7 +323,8 @@ and it had no consumers: every integrator reaches severance through
 .B current
 and
 .BR guard ,
-which are one word and one exit code. It is retired, because a promise nobody
+which are one word and one exit code, and through the registry.
+It is retired, because a promise nobody
 uses still pins every internal name as public API. Exported internals are not
 an interface.
 .PP
@@ -259,9 +344,11 @@ printed
 .IR personal .
 .SH NOTES
 The wall is the kernel. Permission lists and git config are not the boundary and
-must not be relied on for it. The enclave group is transient: the login user is
-never a permanent member. Entering the enclave is always a human sudo prompt.
+must not be relied on for it. Entering an enclave is always a human prompt,
+never kept. Under the group model the enclave group is transient: the login
+user is never a permanent member.
 .SH SEE ALSO
 .BR sudo (8),
+.BR pkexec (1),
 .BR setfacl (1),
 .BR git-config (1)
