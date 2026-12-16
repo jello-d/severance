@@ -5,17 +5,14 @@
 # prefix may resolve back into the source tree, which is the whole point of the
 # conversion: on a provisioned box the source is a cache clone that is
 # re-cloned on every sweep, so a link into it is a dangling `work` and a
-# dangling `severance guard` waiting for a cache wipe.
+# dangling `severance` waiting for a cache wipe.
 #
 # Driven against a scratch PREFIX with HOME faked for EVERY invocation, not
 # only the steps that are about HOME. A sandbox must not depend on the
 # installer being correct: this suite's job is to break setup.sh, and the one
 # variable that bounds the blast radius of a wrong delete is HOME.
 #
-# `check` is not run here. It ends in `severance check`, which audits a
-# provisioned work boundary (groups, ACLs, a rootless-docker runner) and has
-# nothing to say about a scratch dir; severance.t covers that audit with stubs.
-# The install assertions `check` makes are made directly below instead.
+# The install assertions `check` makes are made directly below.
 set -eu
 
 . "$(dirname "$0")/harness_lib"
@@ -48,7 +45,7 @@ PAY=$P1/share/severance
 for _d in bin lib share man; do
   [ -d "$PAY/$_d" ] || fail "payload is missing $_d/"
 done
-for _f in bin/severance bin/work lib/work-context_lib share/tools \
+for _f in bin/severance bin/work lib/enclave_lib \
           man/man1/severance.1 share/units/severance-dockerd@.service \
           libexec/work-session libexec/work-launch libexec/severance-display \
           libexec/severance-share-chooser \
@@ -151,18 +148,13 @@ for _c in severance work; do
 done
 [ -L "$P2/share/man/man1/severance.1" ] && fail "uninstall left the man link"
 
-# It must SAY what it kept, and the sealed tree is the part a user will not
-# guess: the wall is kernel state that outlives the package entirely.
-mkdir -p "$H/.config/severance"
+# It must SAY what it kept: enclaves are accounts and homes, which outlive
+# the package entirely.
 run "$P3" install >/dev/null 2>&1 || fail "install before the kept-files check"
 kept=$(run "$P3" uninstall 2>&1) || fail "uninstall (kept-files) errored"
 case $kept in
-  *KEPT*"SEALED WORK TREES"*) ;;
-  *) fail "uninstall did not say the sealed trees survive it" ;;
-esac
-case $kept in
-  *"$H/.config/severance"*) ;;
-  *) fail "uninstall did not name the config root it kept" ;;
+  *"KEPT every enclave"*"severance forget"*) ;;
+  *) fail "uninstall did not say the enclaves survive it: $kept" ;;
 esac
 
 # --- uninstall touches only links it placed ----------------------------------
@@ -181,9 +173,7 @@ run "$P4" uninstall >/dev/null 2>&1 || fail "uninstall (foreign file) errored"
 run "$P1" install >/dev/null 2>&1 || fail "install before the paths check"
 p=$(run "$P1" paths) || fail "setup.sh paths errored"
 for _w in "payload=$PAY" "bin=$P1/bin/severance" "bin=$P1/bin/work" \
-          "man=$P1/share/man/man1/severance.1" \
-          "config=$H/.config/severance" \
-          "config=$H/.config/git/work-context.gen"; do
+          "man=$P1/share/man/man1/severance.1"; do
   printf '%s\n' "$p" | grep -qxF "${_w%%=*}$TAB${_w#*=}" \
     || fail "paths does not declare: $_w"
 done
@@ -191,6 +181,10 @@ _rel=$(printf '%s\n' "$p" | while IFS="$TAB" read -r _k _v; do
   case $_v in /*) ;; *) printf '%s\n' "$_k $_v" ;; esac
 done)
 [ -z "$_rel" ] || fail "paths emitted a relative path: $_rel"
+# A user install declares NO config: the group model's records and git
+# fragment are gone, and an enclave's state is root's.
+printf '%s\n' "$p" | grep -q "^config$TAB" &&
+  fail "a user install declares a config root: $p"
 
 # --- SYSTEM MODE: the shared install, per-command ----------------------------
 # SEVERANCE_SYS_PREFIX is the test seam for /opt/severance. Only the SHARED

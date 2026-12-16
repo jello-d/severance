@@ -1,20 +1,15 @@
 #!/bin/sh
-# test/work.t - behavioral test for bin/work's ARGUMENT GRAMMAR:
+# test/work.t - behavioral test for bin/work, enclave entry:
 #
 # conventions: allow -- the dashes in the grammar below are work's OWN
 # end-of-options separator, the syntax under test, not punctuation.
-#   work | work enter [profile] | work run [profile] -- CMD ...
+#   work | work enter [enclave] | work run [enclave] [--app-id ID] -- CMD ...
 #
-# The property under test is that nothing is ever GUESSED. work is the sole
-# sudo entry point, so a word it fails to classify used to fall through to the
-# re-exec and HANG with no TTY. The grammar removes the guess, and this test
-# holds it there.
-#
-# `sudo` is stubbed, and reaching it is the SIGNAL rather than a failure: a
-# well-formed invocation SHOULD reach the re-exec (that is work doing its job,
-# and the stub stops it before anything privileged happens), while a malformed
-# one must be rejected with usage BEFORE sudo is touched. The stub records each
-# call so both directions are assertable.
+# The property under test is that nothing is ever GUESSED: a malformed form
+# is a usage error BEFORE sudo, and a well-formed one enters AS the enclave's
+# account with nothing personal forwarded. `sudo` and `pkexec` are stubbed;
+# reaching them is the signal, and the stub stops it before anything
+# privileged happens.
 #
 # Nothing outside the scratch dir is read or written.
 set -eu
@@ -23,9 +18,8 @@ set -eu
 harness_init work
 
 WORK=$HERE/bin/work
-WCLIB=$HERE/lib/work-context_lib
-PG=$T/pg
-mkdir -p "$PG" "$T/bin"
+ME=$(id -un)
+mkdir -p "$T/bin"
 
 # The sudo stub: records the attempt and its argv, then fails so nothing
 # privileged runs and `exec` cannot escape the test.
@@ -37,81 +31,59 @@ chmod +x "$T/bin/sudo"
 
 work() {
   rm -f "$T/sudo-argv"
-  env -u WORK_PROFILE -u WORK_REEXEC -u WC_CONFIG \
-    SEVERANCE_LIB="$WCLIB" WC_PROFILES_DIR="$PG" \
-    WC_DEFAULT_FILE="$T/default" PATH="$T/bin:$PATH" \
+  env SEVERANCE_LIBDIR="$HERE/lib" PATH="$T/bin:$PATH" \
     SEVERANCE_ENCLAVES_DIR="$T/enclaves" ${SSP+SEVERANCE_SYS_PREFIX=$SSP} \
     sh "$WORK" "$@"
 }
 sudo_reached() { [ -e "$T/sudo-argv" ]; }
 
 # THE READER COMES FROM THE PACKAGE AND NOWHERE ELSE. A relocated copy of
-# bin/work with no lib/ beside it must fail loud naming the path it wanted,
-# even with a reader planted at every retired spelling, including an
-# integrator's ~/lib/work shim, which bin/work used to fall back to.
-RH=$T/rh; RW=$T/relocated/bin/work
-mkdir -p "$RH/.local/libexec/severance" "$RH/lib/work" "${RW%/*}"
+# bin/work with no lib/ beside it must fail loud naming the path it wanted.
+RW=$T/relocated/bin/work
+mkdir -p "${RW%/*}"
 cp "$WORK" "$RW"
-for f in .local/libexec/severance/work-context_lib \
-  lib/work/work-context_lib lib/work/work-context.sh; do
-  printf 'echo PLANTED; exit 98\n' > "$RH/$f"
-done
 rc=0
-out=$(env -u SEVERANCE_LIB HOME="$RH" sh "$RW" run -- true 2>&1) || rc=$?
+out=$(env -u SEVERANCE_LIBDIR sh "$RW" run -- true 2>&1) || rc=$?
 case "$rc $out" in
-  "1 "*"reader is missing ($T/relocated/bin/../lib/work-context_lib)"*) ;;
+  "1 "*"reader is missing ($T/relocated/bin/../lib/enclave_lib)"*) ;;
   *) fail "a missing reader: rc=$rc '$out'" ;; esac
 # ...and the same copy WITH lib/ beside it resolves it from there.
 mkdir -p "$T/relocated/lib"
-cp "$WCLIB" "$T/relocated/lib/"
+cp "$HERE/lib/enclave_lib" "$T/relocated/lib/"
 rc=0
-out=$(env -u SEVERANCE_LIB HOME="$RH" WC_PROFILES_DIR="$PG" \
-  SEVERANCE_ENCLAVES_DIR="$T/none" sh "$RW" run -- true 2>&1) || rc=$?
-case $out in *PLANTED*|*"reader is missing"*)
-  fail "the reader beside work was not used: rc=$rc '$out'" ;; esac
+out=$(env -u SEVERANCE_LIBDIR SEVERANCE_ENCLAVES_DIR="$T/none" \
+  sh "$RW" run -- true 2>&1) || rc=$?
+case "$rc $out" in "1 "*"no enclave of yours"*) ;;
+  *) fail "the reader beside work was not used: rc=$rc '$out'" ;; esac
 
-mkprof() { printf 'work_group=%s\nwork_dir=/tmp/wk-%s\n' "$2" "$1" > "$PG/$1"; }
+# --- no enclave of mine: refused by name, never sudo -------------------------
+mkdir -p "$T/enclaves"
+rc=0; out=$(work </dev/null 2>&1) || rc=$?
+case "$rc $out" in "1 "*"no enclave of yours is declared"*) ;;
+  *) fail "bare work with no enclave: rc=$rc '$out'" ;; esac
+sudo_reached && fail "work with no enclave reached sudo"
 
-# A group we do NOT hold, so work always takes the acquire-then-re-exec path
-# and never runs a real session.
-NONE=severance-no-such-group
-mkprof alpha "$NONE"
+# --- ENCLAVES: entered AS the account ----------------------------------------
+# An enclave lives in the registry; getent knows its account (uid 990). The
+# helper comes from the SHARED install (SEVERANCE_SYS_PREFIX, the test seam).
+mkdir -p "$T/sys/share/severance/libexec"
+printf 'owner=%s\n' "$ME" > "$T/enclaves/acme"
+{ echo '#!/bin/sh'
+  printf '[ "$1 $2" = "passwd %s-acme" ] &&\n' "$ME"
+  printf '  { echo "%s-acme:x:990:990::/home/%s-acme:/bin/sh"; exit 0; }\n' \
+    "$ME" "$ME"
+  echo 'exec /usr/bin/getent "$@"'
+} > "$T/bin/getent"
+printf '#!/bin/sh\necho "SESSION $*"\n' \
+  > "$T/sys/share/severance/libexec/work-session"
+chmod +x "$T/bin/getent" "$T/sys/share/severance/libexec/work-session"
+SSP=$T/sys
 
-# --- well-formed forms reach the re-exec -------------------------------------
-# rc 97 is the stub's, proving work got all the way to `exec sudo`.
-for form in "" "enter" "enter alpha"; do
-  rc=0
-  # shellcheck disable=SC2086
-  work $form >/dev/null 2>&1 || rc=$?
-  [ "$rc" = 97 ] || fail "work ${form:-(bare)}: rc=$rc, want 97 (reached sudo)"
-  sudo_reached || fail "work ${form:-(bare)}: did not reach the re-exec"
-done
-
-# conventions: allow -- `work run -- CMD` is severance's own CLI separator,
-# so these assertion messages quote the signature under test
-rc=0; work run -- echo hi >/dev/null 2>&1 || rc=$?
-[ "$rc" = 97 ] || fail "work run -- CMD: rc=$rc, want 97"
-rc=0; work run alpha -- echo hi >/dev/null 2>&1 || rc=$?
-[ "$rc" = 97 ] || fail "work run alpha -- CMD: rc=$rc, want 97"
-
-# --- the re-exec forwards a NORMALISED argv, not the user's words ------------
-# The profile travels in WORK_PROFILE, so re-parsing on the other side cannot
-# reach a different answer than this pass did.
-work run alpha -- npm test >/dev/null 2>&1 || true
-argv=$(cat "$T/sudo-argv")
-case $argv in
-  *"WORK_PROFILE=alpha"*) ;;
-  *) fail "re-exec: profile not forwarded in WORK_PROFILE: $argv" ;;
-esac
-case $argv in
-  *"run -- npm test") ;;
-  *) fail "re-exec: argv not normalised to 'run -- CMD': $argv" ;;
-esac
-work enter alpha >/dev/null 2>&1 || true
-case $(cat "$T/sudo-argv") in
-  *enter) ;;
-  *) fail "re-exec: enter not normalised: $(cat "$T/sudo-argv")" ;;
-esac
+# A name that is no enclave: refused by name.
+rc=0; out=$(work enter nosuch </dev/null 2>&1) || rc=$?
+case "$rc $out" in "1 "*"no such enclave: nosuch"*) ;;
+  *) fail "an unknown enclave: rc=$rc '$out'" ;; esac
+sudo_reached && fail "an unknown enclave reached sudo"
 
 # --- malformed forms are rejected BEFORE sudo --------------------------------
 # This is the property the old grammar lacked: an unclassifiable word became a
@@ -119,10 +91,10 @@ esac
 for bad in \
   "npm" \
   "npm test" \
-  "alpha" \
-  "enter alpha extra" \
+  "acme" \
+  "enter acme extra" \
   "run" \
-  "run alpha" \
+  "run acme" \
   "run npm test" \
   "run --" \
   "enter --" \
@@ -134,11 +106,11 @@ for bad in \
   sudo_reached && fail "work $bad: reached sudo instead of printing usage"
 done
 
-# `work alpha` deserves its own note: it names a REAL profile, and under the
-# old grammar that made it an enter. It is now a usage error, because the
-# profile slot follows a verb. This is the deliberate breaking change.
-rc=0; work alpha >/dev/null 2>&1 || rc=$?
-[ "$rc" = 2 ] || fail "work <profile> should be usage now, got rc=$rc"
+# `work acme` deserves its own note: it names a REAL enclave, and an old
+# grammar made that an enter. It is a usage error, because the enclave slot
+# follows a verb.
+rc=0; work acme >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] || fail "work <enclave> should be usage, got rc=$rc"
 
 # --- usage goes to stderr, never stdout --------------------------------------
 out=$(work bogusverb 2>/dev/null) || true
@@ -160,36 +132,16 @@ for gone in "check" "current" "check 1" "current 1"; do
   sudo_reached && fail "work $gone: reached sudo"
 done
 
-# --- a missing profile on a multi-profile box fails loud, never guesses ------
-mkprof beta "$NONE"
-rc=0; work >/dev/null 2>&1 || rc=$?
-[ "$rc" = 1 ] || fail "bare work with 2 profiles and no default: rc=$rc, want 1"
-sudo_reached && fail "bare work with an unresolved profile reached sudo"
-
-# ...and naming one resolves it.
-rc=0; work enter beta >/dev/null 2>&1 || rc=$?
-[ "$rc" = 97 ] || fail "work enter beta: rc=$rc, want 97 (resolved, re-exec'd)"
-
-# A DEFAULT MARKER DOES NOT CHOOSE for work: with two targets the name is
-# required whatever `severance use` says, and the refusal lists them.
-echo alpha > "$T/default"
-rc=0; out=$(work 2>&1) || rc=$?
-[ "$rc" = 1 ] || fail "bare work with 2 profiles AND a default: rc=$rc, want 1"
-sudo_reached && fail "bare work let the default marker choose"
-case $out in *"(alpha beta)"*) ;; *) fail "refusal lists no names: $out" ;;
-esac
-# conventions: allow -- work's own separator, quoted from the grammar
-rc=0; work run -- true >/dev/null 2>&1 || rc=$?
-[ "$rc" = 1 ] || fail "work run with no name and 2 profiles: rc=$rc, want 1"
-rm -f "$T/default"
-# ...but INSIDE a group session the session's own profile answers, so a
-# nested bare work stays where it is rather than refusing.
-rc=0
-env -u WORK_REEXEC -u WC_CONFIG WORK_PROFILE=beta \
-  SEVERANCE_LIB="$WCLIB" WC_PROFILES_DIR="$PG" WC_DEFAULT_FILE="$T/default" \
-  PATH="$T/bin:$PATH" SEVERANCE_ENCLAVES_DIR="$T/enclaves" \
-  sh "$WORK" >/dev/null 2>&1 || rc=$?
-[ "$rc" = 97 ] || fail "nested bare work in a session refused: rc=$rc"
+# --- the query verbs are GONE from work --------------------------------------
+# They moved to `severance current`. work must not answer them, and must not
+# silently treat them as a profile or a command either.
+for gone in "check" "current" "check 1" "current 1"; do
+  rc=0
+  # shellcheck disable=SC2086
+  work $gone >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || fail "work $gone: rc=$rc, want 2 (verb removed)"
+  sudo_reached && fail "work $gone: reached sudo"
+done
 
 # --- work knows NOTHING about the box's shell framework ----------------------
 # A session's environment (PATH, toolchain managers, history) is the ENCLAVE's
@@ -207,28 +159,6 @@ for sym in load_helper_funcs env_load sh_history_start nvm tfenv; do
     fail "bin/work references the box shell framework: $sym"
   }
 done
-
-# Both paths must still source the enclave's own rc: that IS the seam that
-# replaced it, so losing it would strand every session with a bare environment.
-[ "$(grep -c '\.workrc' "$WORK")" -ge 2 ] ||
-  fail "bin/work no longer sources .workrc in both paths"
-
-# --- ENCLAVES: entered AS the account, through sudo -i ------------------------
-# An enclave lives in the registry; getent knows its account (uid 990). The
-# helper comes from the SHARED install (SEVERANCE_SYS_PREFIX, the test seam).
-ME=$(id -un)
-mkdir -p "$T/enclaves" "$T/sys/share/severance/libexec"
-printf 'owner=%s\n' "$ME" > "$T/enclaves/acme"
-{ echo '#!/bin/sh'
-  printf '[ "$1 $2" = "passwd %s-acme" ] &&\n' "$ME"
-  printf '  { echo "%s-acme:x:990:990::/home/%s-acme:/bin/sh"; exit 0; }\n' \
-    "$ME" "$ME"
-  echo 'exec /usr/bin/getent "$@"'
-} > "$T/bin/getent"
-printf '#!/bin/sh\necho "SESSION $*"\n' \
-  > "$T/sys/share/severance/libexec/work-session"
-chmod +x "$T/bin/getent" "$T/sys/share/severance/libexec/work-session"
-SSP=$T/sys
 
 # No TTY and no cached sudo: refused by name; sudo is never asked to prompt.
 rc=0; work enter acme </dev/null >/dev/null 2>&1 || rc=$?
@@ -321,22 +251,33 @@ rc=0; work run acme -- make test </dev/null >/dev/null 2>&1 || rc=$?
 wantr="-H -u $ME-acme -- $T/sys/share/severance/libexec/work-session"
 [ "$(cat "$T/sudo-argv")" = "$wantr make test" ] ||
   fail "enclave run argv: '$(cat "$T/sudo-argv")', want '$wantr make test'"
-# Bare `work` with an enclave of mine AND a profile, no default: it asks.
-rc=0; out=$(work </dev/null 2>&1) || rc=$?
-[ "$rc" = 1 ] || fail "bare work with an enclave AND a profile: rc=$rc"
-case $out in *"name one"*) ;; *) fail "no reason given: $out" ;; esac
-sudo_reached && fail "bare work guessed and reached sudo"
-# ...and with only the enclave, bare `work` enters it.
-mkdir -p "$T/aside"; mv "$PG/alpha" "$PG/beta" "$T/aside/"
+# With only one enclave of mine, bare `work` enters it.
 rc=0; work </dev/null >/dev/null 2>&1 || rc=$?
 [ "$(cat "$T/sudo-argv" 2>/dev/null)" = "$want" ] ||
   fail "bare work with one enclave did not enter it: rc=$rc"
-mv "$T/aside/alpha" "$T/aside/beta" "$PG/"
+# An enclave someone ELSE owns is not a candidate, and not enterable.
+printf 'owner=someone-else\n' > "$T/enclaves/other"
+rc=0; work </dev/null >/dev/null 2>&1 || rc=$?
+[ "$(cat "$T/sudo-argv" 2>/dev/null)" = "$want" ] ||
+  fail "another owner's enclave made bare work ambiguous: rc=$rc"
+rc=0; out=$(work enter other </dev/null 2>&1) || rc=$?
+case "$rc $out" in "1 "*"belongs to someone-else"*) ;;
+  *) fail "entered another owner's enclave: rc=$rc '$out'" ;; esac
+rm -f "$T/enclaves/other"
 # Declared but not provisioned (no account): refused by name.
 printf 'owner=%s\n' "$ME" > "$T/enclaves/gamma"
 rc=0; out=$(work enter gamma </dev/null 2>&1) || rc=$?
 case "$rc $out" in "1 "*"not provisioned"*) ;; *) fail "gamma: $rc $out" ;;
 esac
+# Two of mine and none named: it asks, listing both, and never guesses.
+rc=0; out=$(work </dev/null 2>&1) || rc=$?
+case "$rc $out" in "1 "*"(acme gamma); name one"*) ;;
+  *) fail "bare work with two enclaves: rc=$rc '$out'" ;; esac
+sudo_reached && fail "bare work guessed and reached sudo"
+# conventions: allow -- work's own separator, quoted from the grammar
+rc=0; work run -- true </dev/null >/dev/null 2>&1 || rc=$?
+[ "$rc" = 1 ] || fail "work run with no name and two enclaves: rc=$rc"
+rm -f "$T/enclaves/gamma"
 # A shared install that is not there is refused by name. Pointed at a dir
 # that cannot exist, not at the real /opt/severance, which a provisioned box
 # HAS (this case once read the box and broke the day it was published).
@@ -346,4 +287,4 @@ unset SSP
 case "$rc $out" in "1 "*"shared install is missing"*) ;;
   *) fail "no shared install: $rc $out" ;; esac
 
-pass
+pass "grammar, enclave entry and run, polkit, refusals"

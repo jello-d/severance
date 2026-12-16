@@ -113,17 +113,11 @@ bad aaaaaaaaaaaaaaaaaaaaaaaaaaa 'owner=alice\n' 'over 32 characters' \
 
 # --- enclave-of pid, by uid ---------------------------------------------------
 # A fake /proc (SEV_PROC) plants a process with any uid, without one existing.
-# The group model is pointed at an EMPTY profiles dir, so a fall-through can
-# only answer "personal".
-# The broken-record case uses THIS shell's real pid, so if the uid check
-# wrongly says "not mine", the group model can genuinely answer "personal"
-# (exit 0) instead of failing to find the pid, which would pass by accident.
-mkdir -p "$T/proc/4242" "$T/proc/$$" "$T/nopro"
+mkdir -p "$T/proc/4242" "$T/proc/$$"
 printf 'Name:\tx\nUid:\t990\t990\t990\t990\n' > "$T/proc/4242/status"
 printf 'Name:\tx\nUid:\t991\t991\t991\t991\n' > "$T/proc/$$/status"
 cur() {
-  env SEV_PROC="${CP:-$T/proc}" WC_PROFILES_DIR="$T/nopro" \
-    WC_DEFAULT_FILE="$T/nodefault" SEVERANCE_ENCLAVES_DIR="$ED" \
+  env SEV_PROC="${CP:-$T/proc}" SEVERANCE_ENCLAVES_DIR="$ED" \
     PATH="$T/bin:$PATH" sh "$SEV" enclave-of pid "$@"
 }
 out=$(cur 4242) || fail "enclave-of pid for an enclave account exited non-zero"
@@ -150,7 +144,7 @@ rc=0; sev enclaves extra >/dev/null 2>&1 || rc=$?
 
 # --- enclave-of uid: the same answer, from a uid ------------------------------
 of() {
-  env WC_PROFILES_DIR="$T/nopro" SEVERANCE_ENCLAVES_DIR="$ED" \
+  env SEVERANCE_ENCLAVES_DIR="$ED" \
     PATH="$T/bin:$PATH" sh "$SEV" enclave-of uid "$@"
 }
 rc=0; out=$(of 990) || rc=$?

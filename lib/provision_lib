@@ -1,8 +1,10 @@
 # provision_lib - the PRIVILEGED half of the enclave-user model
-# (docs/enclave-user.md): declare an enclave in the registry. Sourced by
-# bin/severance after common_lib (which brings enclave_lib).
+# (docs/enclave-user.md): declare, provision, audit and retire enclaves.
+# Sourced by bin/severance after common_lib (which brings enclave_lib).
 #
 #   severance enclave add <name> owner=<user> [key=val ...]
+#   severance enclave provision|check [name ...]
+#   severance forget <name> [--purge]
 #
 # Run AS ROOT, by a human through sudo or by an integrator's root-scope
 # provisioning. Nothing here calls sudo: a verb that escalates on its own is a
@@ -225,8 +227,7 @@ _pv_groups() {
 }
 
 # Subordinate ids for rootless containers: the next free 65536 block past
-# every existing allocation. (runner_lib keeps its own copy until the group
-# model is retired with it.)
+# every existing allocation.
 _pv_subids() {   # uid|gid <file> <usermod flag>
   if grep -q "^$EN_ACCOUNT:" "$2" 2>/dev/null; then return 0; fi
   _pv_r=$(awk -F: 'BEGIN{m=100000}{e=$2+$3; if(e>m)m=e}
@@ -568,6 +569,25 @@ _pv_check_share() {
 # would inherit whatever the old one owned. --purge lets `userdel -r` delete
 # the home and removes the record too. Nothing here runs rm -rf; a retired
 # home is deleted by hand, and the literal command is printed for that.
+sev_forget() {   # <name> [--purge]
+  _pv_fn= _pv_fp=0
+  for _pv_a in "$@"; do
+    case $_pv_a in
+      --purge) _pv_fp=1 ;;
+      -*) echo "severance: unknown flag: $_pv_a" >&2; return 2 ;;
+      *) [ -z "$_pv_fn" ] || { _pv_forget_usage; return 2; }
+         _pv_fn=$_pv_a ;;
+    esac
+  done
+  [ -n "$_pv_fn" ] || { _pv_forget_usage; return 2; }
+  [ -f "$SEV_ENCLAVES_DIR/$_pv_fn" ] || {
+    echo "severance: no such enclave: $_pv_fn" >&2; return 1; }
+  _pv_forget "$_pv_fn" "$_pv_fp"
+}
+_pv_forget_usage() {
+  echo "usage: severance forget <enclave> [--purge]" >&2
+}
+
 _pv_forget() {   # <name> <purge 0|1>
   _pv_privileged "forget" || return 1
   en_load "$1" || return 1

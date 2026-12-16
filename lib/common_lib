@@ -1,35 +1,12 @@
 # common_lib - shared bootstrap for the severance CLI, sourced by bin/severance
-# before a verb file (seal_lib / runner_lib / check_lib / ...).
-#
-# It provides three things the ported provisioning logic expects:
-#   1. the work-context reader (wc_load / wc_profiles / wc_current / WC_*);
+# before a verb file. It provides two things:
+#   1. the enclave registry reader (en_load / en_names / EN_*), and the
+#      query verbs built on it (current, enclave-of, enclaves);
 #   2. report markers (_ok/_bad/_ignore/_warn + REPORT_RC) in the plain
-#      [OK]/[FAIL] vocabulary a host's `check` aggregator can recolour, so a
-#      captured `severance check` matches a host's own module checks;
-#   3. a sudo() shadow honoring SEVERANCE_DRYRUN (the build-only skip), so
-#      `seal`/`runner` assemble without the privileged push when asked.
+#      [OK]/[FAIL] vocabulary a host's `check` aggregator can recolour.
 : "${SEV_LIB:?common_lib: SEV_LIB unset (source via bin/severance)}"
 
-. "$SEV_LIB/work-context_lib"        # wc_load / wc_profiles / wc_current / WC_*
 . "$SEV_LIB/enclave_lib"             # en_load / en_names / en_label_ok / EN_*
-
-# Provisioning reads profile records from the runtime dir by default; a host
-# delegator can point us at its own records via SEVERANCE_PROFILES_DIR (e.g. a
-# reviewed in-repo source of truth) instead.
-[ -n "${SEVERANCE_PROFILES_DIR:-}" ] && WC_PROFILES_DIR=$SEVERANCE_PROFILES_DIR
-
-# A HOST-MANAGED box: the profiles dir is a symlink a provisioner published
-# (into its own reviewed source). severance's record-writing verbs
-# (init/use/forget --purge) DEFER there, because the host owns the records;
-# editing
-# through the symlink would mutate its tree unreviewed, and a runtime default is
-# overwritten on the next provision. Standalone (a real dir), they act normally.
-_sev_host_managed() { [ -L "$WC_PROFILES_DIR" ]; }
-_sev_host_note() {   # <verb>
-  echo "severance: this box is host-managed: its records come from a" >&2
-  echo "  provisioner. Manage profiles at the host's source, re-provision," >&2
-  echo "  not with 'severance $1'." >&2
-}
 
 # Report markers: identical strings + format to modules/lib/report.sh. A TTY
 # gets colour (NO_COLOR-aware); piped/captured stays plain so the integrator
@@ -44,25 +21,3 @@ _ok()     { printf '  %s[OK]%s   %s\n' "$_sev_g" "$_sev_o" "$*"; }
 _bad()    { printf '  %s[FAIL]%s %s\n' "$_sev_r" "$_sev_o" "$*"; REPORT_RC=1; }
 _ignore() { printf '  %s[IGNORE]%s %s\n' "$_sev_d" "$_sev_o" "$*"; }
 _warn()   { printf '  %s[WARN]%s %s\n' "$_sev_y" "$_sev_o" "$*"; }
-
-# sudo shadow: build-only (SEVERANCE_DRYRUN, which a host delegator can set from
-# its own build-only flag) makes every sudo a logged no-op so a skipped install
-# is never recorded as done; otherwise the real thing via `command sudo` (never
-# bare, so a host's own sudo() shadow can't catch us).
-sudo() {
-  if [ -n "${SEVERANCE_DRYRUN:-}" ]; then
-    printf 'build-only: skip sudo %s\n' "$*" >&2
-    return 0
-  fi
-  command sudo "$@"
-}
-
-# Prime the sudo credential ONCE for a multi-step privileged verb (one challenge
-# up front, the rest ride the cache). A no-op as root, under dry-run, or when a
-# cache is already warm (a host pre-authed the run). Standalone at a TTY this
-# prompts once.
-sev_sudo_prime() {
-  [ "$(id -u)" = 0 ] && return 0
-  [ -n "${SEVERANCE_DRYRUN:-}" ] && return 0
-  command sudo -v || { echo "severance: sudo auth failed" >&2; exit 1; }
-}

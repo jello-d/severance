@@ -46,26 +46,18 @@ performs the one privileged action and answers none. "Which enclave is this
 process in" is
 .BR "severance current" ,
 so an integrator needs to know about one command rather than two.
-.PP
-An older
-.I group model
-(a profile: a Unix group, a work tree owned
-.BR root:<group> " mode " 2770
-with a default ACL, entered by acquiring the group) is still supported while
-it is retired. The commands that belong only to it are marked below.
 .SH WORK
 .B work
-takes a closed verb set, an optional profile in a fixed slot, and
+takes a closed verb set, an optional enclave in a fixed slot, and
 .B --
-before any command. Nothing is guessed: the verb and the profile may both be
+before any command. Nothing is guessed: the verb and the enclave may both be
 omitted, but an unrecognised word is a usage error rather than a command.
 .TP
 .B work \fR[\fBenter \fR[\fIenclave\fR]]
 Enter the enclave and run an interactive login shell as its account, with
 the enclave's environment brought over (a
 .B "sudo -i"
-shell does not otherwise see it). Nothing personal is forwarded. A
-group-model profile is entered as a subshell holding its group. Bare
+shell does not otherwise see it). Nothing personal is forwarded. Bare
 .B work
 is
 .BR "work enter" .
@@ -73,7 +65,8 @@ is
 .B work run \fR[\fIenclave\fR] [\fB\-\-app\-id \fIid\fR] \fB-- \fICMD\fR ...
 Run one command in the enclave and exit with its status. The
 .B --
-is mandatory, so no name lookup decides whether the first word is a profile.
+is mandatory, so no name lookup decides whether the first word is an
+enclave.
 With NO terminal (a launcher, a bar), it asks through polkit instead of
 sudo: one human prompt per launch, never kept, and the command starts in
 the enclave's running user manager and returns once started. A dismissed
@@ -100,14 +93,11 @@ reaches every enclave app, and one in
 one app. With a terminal the command runs attached, in no unit, and the id
 is unused.
 .PP
-The enclave may be omitted only when exactly one is configured (your
-enclaves plus any group-model profiles). With two or more it is REQUIRED:
+The enclave may be omitted only when exactly one of yours is declared.
+With two or more it is REQUIRED:
 .B work
-refuses and lists them. The default marker set by
-.B severance use
-does not choose for
-.BR work ,
-since entering the wrong enclave is the mistake it exists to prevent.
+refuses and lists them, since entering the wrong enclave is the mistake it
+exists to prevent.
 .SH COMMANDS
 .TP
 .B install \fR/\fB uninstall
@@ -124,23 +114,15 @@ and the man page into it, and nothing else: it configures no other tool. Run
 from an installed payload it refuses, because there is no source tree there to
 install from.
 .TP
-.B list
-(Group model.) List provisioned profiles;
-.B *
-marks the resolved default.
-.TP
 .B current
-Print the profile name of the enclave THIS process is in, or nothing. This is
+Print the name of the enclave THIS process is in, or nothing, decided by its
+real uid. This is
 a value, not a predicate, so a caller tests the output for emptiness. Exit 0
 means ANSWERED, and empty output then means "not in an enclave", which is not
 an error. Exit 2 means it could NOT answer, including when a record that
 could be this account's does not parse, so a broken record cannot make a
-work process read as personal. A process whose real uid is an enclave's
-account is answered first; otherwise the group model is asked, which SCANS
-every provisioned profile, and where nested enclaves leave a process holding
-several groups, the innermost wins: the group
-.BR "sudo -g" " made primary."
-It takes no argument: asking about another process is
+work process read as personal. It takes no argument: asking about
+another process is
 .BR "enclave-of pid" .
 .TP
 .BI "enclave-of pid " PID
@@ -151,8 +133,7 @@ from anywhere. One contract for both: print the enclave's name and exit 0;
 exit 1, silently, when it is in none; exit 2 when it could NOT answer (a bad
 argument, no such process, or an enclave record that could be this
 account's does not parse), where answering 1 would be a guess. The keyword is
-required, since a pid and a uid are both plain numbers. While the group model
-exists, a pid is also asked about it; a uid cannot be. Key on the NAME, which
+required, since a pid and a uid are both plain numbers. Key on the NAME, which
 survives a forget and re-provision, while the uid behind it may not.
 .TP
 .B enclaves
@@ -202,69 +183,14 @@ verbs and the enclave
 refuse to run from any install that is not root-owned and closed: root runs
 only the shared install
 .RB ( "sudo sh setup.sh install --system" ).
-.TP
-.B guard
-Exit 1, with a message on stderr, when the process is inside a group-model
-work tree WITHOUT its group; else exit 0. It knows nothing of the enclave
-model yet, where it always answers 0: a personal process cannot enter an
-enclave home at all. The kernel wall is the real enforcement; this is the
-fail-loud reminder, called by whatever needs to be refused before it touches
-work files.
-.TP
-.BI show " [profile]"
-(Group model.)
-Print the resolved settings for a profile (or the default). A HUMAN report for
-debugging a record: read it, do not parse it.
-.TP
-.BI use " profile" "\fR|\fB --clear"
-(Group model.)
-Set (or clear) the default-profile marker. It names the active profile for
-readers that need one; it never chooses an enclave for
-.BR work .
-.TP
-.BI init " name " [key=val ...]
-(Group model.) Scaffold a new profile record under
-.IR ~/.config/severance/profiles/ .
-.TP
-.BI seal " [profile...]"
-(Group model.)
-Provision the boundary (group, sealed tree + ACLs, git identity). Privileged.
-.TP
-.BI runner " [profile...]"
-(Group model.) Provision the per-enclave rootless-docker runner. Privileged.
-.TP
-.BI forget " profile " \fR[ \fB\-\-purge \fR]
-Decommission a profile: tear down its runner (reversible). With
-.B \-\-purge
-also remove the record and regenerate the git fragment; the work tree is left
-sealed. The group is removed too, but only once the work tree is gone and no
-other record or account uses it, since a freed gid is reissued to the next
-group created. Privileged.
-.IP
-For an
-.I enclave
-(a registry record), the enclave's account is removed after its session has
+.BI forget " enclave " \fR[ \fB\-\-purge \fR]
+Retire an enclave: its account is removed after its session has
 ended, and is verified gone. Its home is kept, renamed
 .IR home .retired- stamp
 and owned by root, because a freed uid is reissued to the next account
 created.
 .B \-\-purge
 deletes the home and the record instead. Run as root.
-.TP
-.BR check " [" \-\-seal | \-\-runner ]
-(Group model; enclaves have
-.BR "enclave check" .)
-Audit the live boundary; non-zero on drift. Bare checks both and validates the
-records.
-.TP
-.BI validate " [profile]"
-(Group model.)
-Lint profile records (parse, valid group, work_dir a subdir) before they
-provision.
-.TP
-.B doctor
-Whole-boundary health in one report: installation, records, integrations
-(our own git identity fragment), and the live wall + runner.
 .SH FILES
 .TP
 .I ~/.local/share/severance/
@@ -299,35 +225,16 @@ mode 0710: the sockets listed by
 .BR "severance enclaves" .
 .TP
 .I ~/.local/libexec/severance/
-RETIRED. It was the published location of the work-context reader;
+RETIRED. It was the published location of a reader integrators sourced;
 .B install
 removes it and
 .B "./setup.sh check"
-fails while one survives. The reader is now
-.IR <payload>/lib/work-context_lib .
-.TP
-.I ~/.config/severance/profiles/<name>
-Group-model profile records (key=value).
-.TP
-.I ~/.config/severance/default
-The active-profile marker (written by
-.BR "severance use" ).
-.TP
-.I ~/.config/git/work-context.gen
-The generated git identity fragment.
-.SH ENVIRONMENT
-.TP
-.B WORK_PROFILE
-Select a profile (overridden by an explicit argument).
-.TP
-.B SEVERANCE_PROFILES_DIR
-Override the profiles directory (a host points this at its records).
+fails while one survives.
 .SH MACHINE INTERFACE
 .BR current ,
-.BR enclave-of ,
-.B enclaves
+.B enclave-of
 and
-.B guard
+.B enclaves
 are the STABLE contracts consumed by other tools: their output shape and exit
 codes do not change silently. So is the notification relay's marker: a
 notification relayed out of an enclave carries the ENCLAVE's name as its app
@@ -342,13 +249,19 @@ There is deliberately nothing else.
 was a third such contract, an eval-able dump of every
 .BR WC_* ,
 and it had no consumers: every integrator reaches severance through
-.B current
-and
-.BR guard ,
-which are one word and one exit code, and through the registry.
+.BR current ,
+one word and one exit code, and through the registry.
 It is retired, because a promise nobody
 uses still pins every internal name as public API. Exported internals are not
 an interface.
+.PP
+The group model's verbs
+.RB ( list ", " show ", " use ", " init ", " seal ", " runner ", " check ,
+.BR validate ", " doctor ", " guard )
+are retired with it and exit 1 saying so, for the same fail-closed reason
+as
+.B context
+below.
 .PP
 .B "severance context"
 was the earlier spelling of this seam, in a consumer's vocabulary rather than
@@ -357,7 +270,7 @@ error, because 2 means "warn, then proceed" in a veto contract and a retired
 boundary verb must fail CLOSED) with a pointer:
 .B "context resolve"
 became
-.BR current ", " "context guard" " became " guard .
+.BR current .
 Note that
 .B current
 prints NOTHING outside an enclave where
@@ -367,10 +280,8 @@ printed
 .SH NOTES
 The wall is the kernel. Permission lists and git config are not the boundary and
 must not be relied on for it. Entering an enclave is always a human prompt,
-never kept. Under the group model the enclave group is transient: the login
-user is never a permanent member.
+never kept.
 .SH SEE ALSO
 .BR sudo (8),
 .BR pkexec (1),
-.BR setfacl (1),
-.BR git-config (1)
+.BR systemd-run (1)

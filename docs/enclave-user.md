@@ -1,18 +1,15 @@
 # Enclave users: one account per enclave (DESIGN)
 
-Status: BUILT AND LIVE, except where a section says otherwise. It replaces
+Status: BUILT AND LIVE, except where a section says otherwise. It replaced
 the group model (sealed tree, transient group, separate runner account) with
-one dedicated account per enclave. It was written for review before any
-code, because it changes published contracts; each part is marked BUILT as
-it lands, and the transition below says where things stand. Each decision
-says why; each open question says what would settle it.
+one dedicated account per enclave, and the group model is now REMOVED
+(breaking-changes 24). It was written for review before any code, because it
+changed published contracts; each part was marked BUILT as it landed. Each
+decision says why; each open question says what would settle it.
 
-NOT BUILT: `guard` restated by uid (it still knows only the group model),
-and the CONTRACT step that removes the group model.
+## Why the group model went
 
-## Why the group model goes
-
-Under the group model a work session is the LOGIN user's uid plus the
+Under the group model a work session was the LOGIN user's uid plus the
 enclave group. That makes the wall one-directional:
 
 - personal processes cannot read the sealed tree, which is the part that
@@ -21,7 +18,7 @@ enclave group. That makes the wall one-directional:
   that uid;
 - anything the work session writes outside the tree (caches, history, a
   package manager's store) lands in the personal home, readable by personal
-  processes. The tools table and its env routing exist to plug that one tool
+  processes. The tools table and its env routing existed to plug that one tool
   at a time, and a per-tool list can never be complete;
 - containers need a second identity anyway, because `newgidmap` refuses a
   caller whose real gid differs from its passwd gid, and because any
@@ -251,13 +248,13 @@ status` is readable by anyone, so either identity gets the same answer.
 `current` keeps its output and exit codes (one word or nothing; exit 2
 when it cannot answer, including when the process's account would belong to
 a record that does not parse, so a broken record cannot make a work process
-read as personal). BUILT: `en_current`, asked before the group model.
+read as personal). BUILT: `en_current`.
 
-`guard` keeps its contract (exit 0 ok, 1 refuse). A personal process cannot
-enter an enclave home at all now, so the guard becomes a backstop rather than
-the wall; its rule is restated by uid. NOT BUILT: `guard` still asks only
-the group model, so under this one it always answers 0. That costs nothing
-the uid does not already refuse, which is why it has waited.
+`guard` is RETIRED. It refused a process inside a work tree without the
+enclave group; a personal process cannot enter an enclave home at all, so
+the uid already refuses everything it would have, and a guard restated by
+uid would only repeat the kernel. It exits 1, fail closed, for a stale
+caller.
 
 ENTRY is `work`, which stays even where it is one line, because there are
 right and wrong ways to become the enclave and the machinery may grow:
@@ -329,7 +326,7 @@ in the user install. Enclave-side helpers run from /opt/severance too.
 
     severance current         this process; exits UNCHANGED; by uid
     severance enclave-of      NEW. pid|uid <N>: 0 name, 1 none, 2 unknown
-    severance guard           UNCHANGED exits; by uid NOT BUILT
+    severance guard           RETIRED (exits 1); the uid refuses
     severance enclaves        NEW. One line per enclave, tab-separated:
                               name, account, uid, home, share dir,
                               then sockets: display, audio, video, tray.
@@ -337,6 +334,7 @@ in the user install. Enclave-side helpers run from /opt/severance too.
     relay marker              NEW. App name = enclave name (see above)
     share dir layout          NEW. The sockets' names, and enclave/tray-bus
     the WC_* reader           RETIRED at the contract step, below
+    the group model's verbs   RETIRED at the contract step (exit 1)
 
 Each change is a `docs/breaking-changes.md` entry.
 
@@ -355,8 +353,8 @@ Each change is a `docs/breaking-changes.md` entry.
    verified, and which removes the group only once the tree is gone.
    DONE: the group-model enclaves were retired; none was migrated.
 4. CONTRACT. Remove the seal, the runner, the tools table's env routing, the
-   group half of `current`, the profile records and the WC_* reader. NOT
-   STARTED.
+   group half of `current`, the profile records and the WC_* reader. DONE
+   (breaking-changes 24).
 
 ## Open questions
 

@@ -18,8 +18,7 @@ video, a tray relay and a notification relay. Nothing in your session's own
 runtime directory is ever opened to it.
 
 `docs/enclave-user.md` is the design, with the measurements behind each
-decision. An older **group model** (a sealed tree plus a transient group) is
-still in the code while it is retired; see **The group model** below.
+decision.
 
 ## What it does
 
@@ -165,18 +164,16 @@ current`, so an integrator needs to know about one command rather than two.
 Stable contracts consumed by other tools. Their output shape and exit codes do
 not change silently: a change to either is a **breaking** change, recorded in
 `docs/breaking-changes.md`, and the retired spelling fails loud rather than
-being quietly aliased: `severance context` still exits non-zero naming its
-replacement. Everything else in this README is a human report or a mutation,
-free to change its wording.
+being quietly aliased: a retired verb exits 1 saying so. Everything else in
+this README is a human report or a mutation, free to change its wording.
 
 There is deliberately no version string to check. A consumer that needs to know
 whether this severance supports a verb should RUN it: `severance current`
-either answers or does not, which is what `doctor` does, and what a version
-number could only claim.
+either answers or does not, which is what a version number could only
+claim.
 
 - `severance current`: the enclave THIS process is in, on stdout, or
-  nothing. A process whose real uid is a registry enclave's account answers
-  first; otherwise the group model is asked. Exit **0** answered (empty
+  nothing, decided by the process's real uid. Exit **0** answered (empty
   output means "not in an enclave", which is not an error); **2** could not
   answer, including when a record that could be this account's does not
   parse, so a broken record cannot make a work process read as personal.
@@ -194,11 +191,6 @@ number could only claim.
   is complete; **1** means a record could not be read (named on stderr)
   while the readable ones are still printed, so a consumer must not act on
   it as a complete list.
-- `severance guard`: exit 0 ok, 1 refuse; the message goes to stderr. It
-  refuses a process inside a group-model work tree without that group. It
-  knows nothing of the enclave model yet, where it always answers 0: there,
-  a personal process cannot enter an enclave home at all, so the uid is the
-  wall and the guard would only be a backstop.
 - **An enclave app's unit name**: a command `work run` starts with no
   terminal runs in `app-severance-<id>@<random>.service`, in `app.slice`
   of the enclave's user manager: systemd's desktop-application convention,
@@ -213,13 +205,13 @@ number could only claim.
   enclave's work, whatever the app.
 
 `current` is a value, not a predicate, so a caller does
-`p=$(severance current)` and tests `[ -n "$p" ]`. There is deliberately no
+`e=$(severance current)` and tests `[ -n "$e" ]`. There is deliberately no
 separate predicate verb, so the two can never disagree.
 
 Not being in an enclave is not an error, so it is empty output and exit 0. But
 being *unable to tell* is: a mangled answer that silently printed nothing would
 report a process which IS behind the boundary as personal, and a caller testing
-only `[ -n "$p" ]` would believe it. A false negative on a ZDR wall is the one
+only `[ -n "$e" ]` would believe it. A false negative on a ZDR wall is the one
 direction this must never fail in, so an unanswerable question exits 2.
 
 ## Integrations
@@ -261,8 +253,6 @@ because it changes something severance does not own:
                         -share-chooser and -pipewire-conf (the desktop)
     share/units/        the system and user unit templates
     share/wireplumber/  the video access script and its fragment
-    share/              also the enclave note, and the group model's
-                        runner unit and tools table
     man/man1/           the man page
     setup.sh            the installer
 
@@ -292,53 +282,7 @@ At runtime an enclave adds:
 
 There is deliberately **no** `~/.local/libexec/severance`. That root is retired;
 `setup.sh install` removes it, and `setup.sh check` fails while one survives,
-because it is the path integrators were told to source the reader from.
-
-## The group model (being retired)
-
-Before one account per enclave, an enclave was a Unix group: a work tree
-`root:<group>` mode `2770` with a default ACL, entered by `work` acquiring the
-group for a session through `sudo -g`, with a separate runner account for
-rootless docker and a git identity split. It still works and is still
-covered by the tests, so `severance current`, `work` and `check` answer for
-both models during the transition. It is being retired because the work
-session was the LOGIN user's uid: it could read the whole personal home and
-left its caches there, which the tools table plugged one tool at a time.
-Removing it is the last step of `docs/enclave-user.md`.
-
-## Profile record (group model)
-
-A group-model enclave is a record at `~/.config/severance/profiles/<name>`,
-one `key=value` per line:
-
-    work_dir=~/src/work
-    work_group=work                     # optional (default: the profile name)
-    claude_config=~/.claude-work        # optional: default inside the seal
-    git_remote_glob=*work*              # optional: repo-consistency audit
-    runner=work-runner                  # optional (default <profile>-runner)
-    enclave_personal=carveout/*         # optional: sanctioned personal subtrees
-
-and its verbs, which belong to this model alone:
-
-    severance init work                 # scaffold a profile record
-    severance validate                  # lint records before provisioning
-    severance seal                      # provision the wall (prompts for sudo)
-    severance runner                    # provision the rootless-docker runner
-    severance check                     # audit; non-zero on drift
-    severance doctor                    # whole-boundary health, one report
-    severance list | show | use         # records and the default marker
-    severance forget work [--purge]     # tear down the runner (and record)
-
-`share/tools` is its per-tool config table: which tools keep their
-credentials under `<work_dir>/.config/<tool>`, by which variable, and which
-get an explicit seal. An integrator adds rows in its own drop-in under
-`~/.config/severance/tools.d/`. Under the enclave model the account's own home
-does that job, and the table goes with the group model.
-
-`--purge` never deletes a group-model work tree. It removes the group only
-once that tree is gone and nothing else uses the group: a freed gid is handed
-to the next group created, so deleting it under a live tree would give the
-tree away.
+because it is where integrators were once told to source a reader from.
 
 ## Safety notes
 
@@ -371,18 +315,3 @@ proven against private instances: a private PipeWire with a stock WirePlumber
 (`test/pipewire-access.t`), private buses for the notification and tray
 relays, and the work launcher against the real user manager with a harmless
 command.
-
-One test is gated on real root AND an explicit opt-in, because it creates a
-group and drops to another account:
-
-    sudo env SEVERANCE_TEST_PRIVILEGED=1 sh test/wall-privileged.t
-
-`env`, not `sudo -E`: many sudoers refuse -E, and the failure is silent in the
-worst way: the opt-in is stripped, the test skips, and it still prints `ok`.
-It proves the group model's claim nothing else can reach: a non-member cannot
-traverse, list, or read inside a sealed tree; a member can; and a file born
-inside inherits the wall.
-
-`test/seal-real.t` provisions a REAL group-model wall inside a `bubblewrap`
-user namespace, and SKIPS itself where bubblewrap or user namespaces are
-unavailable.

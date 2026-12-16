@@ -146,11 +146,11 @@ sev_enclaves() {
 #
 # Sets EN_CURRENT and returns:
 #   0  in an enclave (EN_CURRENT set, EN_* loaded for it)
-#   1  not in one by uid (the caller may still ask the group model)
+#   1  not in one
 #   2  UNANSWERABLE: no such process, or the process's account could belong
 #      to a record that does not parse, so "no" would be a guess
-# 2 matters for the same reason it does in wc_current: a process behind the
-# wall reported as personal is the one direction this must never fail in.
+# 2 matters because a process behind the wall reported as personal is the
+# one direction this must never fail in.
 SEV_PROC=${SEV_PROC:-/proc}
 
 en_current() {   # [pid]
@@ -185,4 +185,59 @@ en_by_uid() {   # <uid>
   en_reset
   [ "$_en_unsure" = 0 ] || return 2
   return 1
+}
+
+# `severance current`: which enclave is THIS process in? Prints the name, or
+# nothing. A value, not a predicate: a caller does `e=$(severance current)`
+# and tests [ -n "$e" ], so there is no second verb that could disagree.
+# Exit 0 = answered (empty means "in no enclave", not an error); 2 = could
+# NOT answer (a record that does not parse could be this account's). One
+# word on stdout and nothing on stderr on the normal path: consumers (mux's
+# context-command, through an adapter) treat a non-zero exit as "refuse to
+# act", so "in none" must stay exit 0 and silent.
+sev_current() {
+  # The PID form moved to `enclave-of pid` (breaking-changes 17).
+  if [ "$#" -gt 0 ]; then
+    echo "severance: current takes no argument; for another process use:" >&2
+    echo "  severance enclave-of pid <PID>" >&2
+    return 2
+  fi
+  _en_rc=0; en_current || _en_rc=$?
+  case $_en_rc in
+    0) printf '%s\n' "$EN_CURRENT" ;;
+    1) ;;
+    *) echo "severance: current: cannot answer for this process (an" \
+         "unreadable enclave record)" >&2
+       return 2 ;;
+  esac
+}
+
+# `severance enclave-of pid <PID> | uid <UID>`: the OUTSIDE lookups, one
+# contract for both (breaking-changes 16 and 17). Exit 0 and the enclave's
+# name; 1, silent, when in none; 2 when it cannot answer, where 1 would be a
+# guess. Runnable by anyone: it reads /proc, passwd and the world-readable
+# registry. The keyword is REQUIRED because a pid and a uid are both plain
+# numbers, so nothing decides between them by guessing.
+sev_enclave_of() {   # pid <PID> | uid <UID>
+  [ "$#" -eq 2 ] || { _sev_of_usage; return 2; }
+  case $2 in
+    ''|*[!0-9]*) echo "severance: enclave-of: not a $1: $2" >&2; return 2 ;;
+  esac
+  _en_rc=0
+  case $1 in
+    uid) en_by_uid "$2" || _en_rc=$? ;;
+    pid) en_current "$2" || _en_rc=$? ;;
+    *) _sev_of_usage; return 2 ;;
+  esac
+  case $_en_rc in
+    0) printf '%s\n' "$EN_CURRENT" ;;
+    1) return 1 ;;
+    *) echo "severance: enclave-of: cannot answer for $1 $2 (no such" \
+         "process, or an unreadable enclave record)" >&2
+       return 2 ;;
+  esac
+}
+_sev_of_usage() {
+  echo "usage: severance enclave-of pid <PID>" >&2
+  echo "       severance enclave-of uid <UID>" >&2
 }

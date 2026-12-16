@@ -4,8 +4,8 @@ severance's command surface was reorganised around one rule:
 
 > **`severance` is the boundary**: declare it, provision it, audit it, and
 > answer questions about it. Config, admin, and query.
-> **`work` is the one privileged action**: acquire the group and hand a human
-> a session. It answers no questions.
+> **`work` is the one privileged action**: become the enclave and hand a
+> human a session. It answers no questions.
 
 Every non-human consumer now talks to `severance` and only `severance`. That
 is the point: an integrator should not have to know about two commands to ask
@@ -15,12 +15,10 @@ All of the following are breaking. Nothing is silently aliased, because a stale
 caller must be FIXED rather than quietly served by a shim that hides which
 spelling is live.
 
-> **If you are reading this because something broke: check
-> `severance doctor` first.** A shim still calling `severance context` leaves
-> valet-key's ZDR guard a NO-OP: valet-key reads a failing hook's exit as
-> "warn, then proceed". severance now exits 1 (refuse) rather than 2 (proceed)
-> from the retired verb, so it fails closed, and `doctor` reports the stale
-> shim as a FAILURE instead of "present".
+> **If you are reading this because something broke:** every retired verb
+> exits 1 (refuse) and says what replaced it. Never 2: a veto hook reads 2
+> as "warn, then proceed", so a stale caller of a retired verb fails closed.
+> The latest retirement, the whole group model, is entry 24.
 
 ## 1. `severance context` is retired
 
@@ -522,3 +520,42 @@ run` runs the command attached, in no unit, so the id is accepted and
 unused. Callers that pass no id keep working, with the argv[0] name; a
 caller that wraps its command (`sh -c ...`) should pass `--app-id`, or
 every launch is named `sh`.
+
+## 24. The group model is removed
+
+Every enclave is an account now (entries 15 to 23), and no box runs a
+group-model profile, so the model's last code goes. Its verbs exit **1**
+saying so, never 2, for the reason entry 1 gives:
+
+    severance list | show | use | init      the profile records
+    severance seal | runner | check         the wall, its runner, its audit
+    severance validate | doctor             the record lint, the report
+    severance guard                         the ZDR refuse
+
+`guard` is not restated by uid. It refused a process inside a work tree
+without the enclave group; a personal process cannot enter an enclave home
+at all, so the kernel already refuses what it would, and nothing calls it.
+A hook that does must be removed, and fails closed until it is.
+
+`severance forget` takes only an enclave. `current` and `enclave-of pid`
+answer by uid alone: a process holding a retired enclave group is in no
+enclave. `work` enters only registry enclaves; a profile name is "no such
+enclave", and the session it gave (the group, `WORK_HOME`, the tools
+table's variables, `.workrc`, a runner's `DOCKER_HOST`) is gone. An
+enclave's environment is its own `environment.d`.
+
+THE READER IS GONE, and it was a published path: an integrator that
+sources `<payload>/lib/work-context_lib` for `wc_load` / `WC_*` must stop
+BEFORE this lands, because the file no longer ships. What it answered has
+no successor: the enclave's own account and home replace every `WC_*`
+value, and `severance enclaves` is the registry.
+
+`setup.sh paths` no longer declares a user config root (the profile
+records and the generated git fragment), and `setup.sh check` no longer
+runs `severance check`. Removed from the package:
+
+    removed  lib/work-context_lib (the reader), and the seal, runner,
+             check, validate, doctor, guard, profile and forget libs
+    removed  share/tools
+    removed  share/runner/docker-sock.service
+    removed  share/enclave/CLAUDE.md

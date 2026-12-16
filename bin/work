@@ -1,30 +1,28 @@
 #!/bin/sh
-# work - enter a work PROFILE (enclave), or run one command in it.
+# work - enter an enclave AS ITS ACCOUNT, or run one command in it.
 #
 # conventions: allow -- in the grammar below the dashes are work's OWN
-# end-of-options separator, dividing the profile from the command to run.
+# end-of-options separator, dividing the enclave from the command to run.
 # They are the syntax this file implements, not punctuation.
 #   work                        enter the sole enclave.
-#   work enter [profile]        enter, naming the enclave explicitly.
-#   work run [profile] -- CMD   run one command in that enclave and exit with
+#   work enter [enclave]        enter, naming the enclave explicitly.
+#   work run [enclave] -- CMD   run one command in that enclave and exit with
 #                               its status.
-#   work run [profile] --app-id ID -- CMD
+#   work run [enclave] --app-id ID -- CMD
 #                               ...naming the app, for the unit an enclave
 #                               launch WITHOUT a terminal runs in (see
 #                               libexec/work-launch). With a terminal the
 #                               command runs attached, in no unit, so there
 #                               is nothing to name and the id is unused.
 #
-# The profile may be left out ONLY when exactly one is configured (enclaves
-# of yours plus group-model profiles). With two or more it is REQUIRED, and
-# work refuses, listing them: the default marker (`severance use`) does NOT
-# choose for work, because entering the wrong enclave is the one mistake this
-# tool exists to make impossible.
+# The enclave may be left out ONLY when exactly one of yours is declared.
+# With two or more it is REQUIRED, and work refuses, listing them: entering
+# the wrong enclave is the one mistake this tool exists to make impossible.
 #
-# No argument is ever GUESSED. The verb set is closed, the profile sits in a
+# No argument is ever GUESSED. The verb set is closed, the enclave sits in a
 # fixed slot after the verb, and for `run` the `--` is mandatory, so the
-# command can never be read as the profile nor the profile as the command,
-# whether or not the profile is given. (It used to take arg1 as the profile
+# command can never be read as the enclave nor the enclave as the command,
+# whether or not the enclave is given. (It used to take arg1 as the enclave
 # only when it happened to name one, which meant an unrecognised word fell
 # through to the sudo re-exec and HUNG with no TTY.)
 #
@@ -33,77 +31,55 @@
 # `severance current`, on the config/admin/query binary, so a consumer needs to
 # know about one command rather than two.
 #
-# TWO MODELS during the transition (docs/enclave-user.md). An ENCLAVE (a
-# record in the registry) is entered AS ITS OWN ACCOUNT: `sudo -iu
-# <account>` runs libexec/work-session from the shared install, which brings
-# in the enclave's environment.d and becomes the shell or command. Nothing
-# personal crosses. A group-model PROFILE is a subshell with an added group
-# + env, as below. Sole sudo entry point for the boundary.
+# An enclave (a record in the registry) is entered AS ITS OWN ACCOUNT: sudo
+# runs libexec/work-session from the shared install, which brings in the
+# enclave's environment.d and becomes the shell or command. Nothing personal
+# crosses. Sole sudo entry point for the boundary (docs/enclave-user.md).
 set -eu
 
 self=$(command -v -- "$0" 2>/dev/null || printf '%s\n' "$0")
 
-# Locate the work-context reader. severance ships it beside us at
-# ../lib/work-context_lib, so resolving our own real path through the
-# install symlink finds it in the payload (~/.local/share/severance), in a
+# The registry reader ships beside us at ../lib/enclave_lib, so resolving our
+# own real path through the install symlink finds it in the payload, in a
 # checkout, and in a relocated copy alike. That is the ONLY place it is
-# looked for (SEVERANCE_LIB is the test seam). The retired spellings
-# (~/.local/libexec/severance, the pre-_lib work-context.sh, and an
-# integrator's ~/lib/work shim) were dropped once no box carried them: a
-# package that searches an integrator's tree has stopped knowing which
-# reader it runs.
+# looked for (SEVERANCE_LIBDIR is the test seam).
 _real=$(readlink -f -- "$self" 2>/dev/null || printf '%s\n' "$self")
-wc_lib=${SEVERANCE_LIB:-${_real%/*}/../lib/work-context_lib}
-[ -r "$wc_lib" ] || {
-  echo "work: the work-context reader is missing ($wc_lib);" \
-    "reinstall severance" >&2; exit 1; }
-# share/ sits beside libexec/ in the package, and the reader needs it to find
-# the tools table. Derived from the READER we just resolved, so it follows the
-# same install symlink rather than guessing a second time.
-_wc_libdir=$(cd "$(dirname -- "$wc_lib")" 2>/dev/null && pwd -P) || _wc_libdir=
-[ -n "${SEVERANCE_SHARE:-}" ] || SEVERANCE_SHARE=${_wc_libdir%/*}/share
-export SEVERANCE_SHARE
-. "$wc_lib"
+_libdir=${SEVERANCE_LIBDIR:-${_real%/*}/../lib}
+[ -r "$_libdir/enclave_lib" ] || {
+  echo "work: the enclave registry reader is missing" \
+    "($_libdir/enclave_lib); reinstall severance" >&2; exit 1; }
+. "$_libdir/enclave_lib"
 
-# --- argument grammar: [verb] [profile] [-- CMD ...] -------------------------
+# --- argument grammar: [verb] [enclave] [-- CMD ...] -------------------------
 # Parsed into: $mode (enter|run), $prof (may be empty), and $@ (the command,
-# for run). Nothing is guessed. On a re-exec the profile is already resolved and
-# forwarded in WORK_PROFILE, and we re-parse a NORMALISED argv that this script
-# built itself, so the grammar is applied exactly once per invocation.
+# for run). Nothing is guessed.
 usage() {
   # conventions: allow -- work's own end-of-options separator, as in the
   # grammar at the top of this file. It is what the user must TYPE.
-  echo "usage: work [enter [profile]]" >&2
-  echo "       work run [profile] [--app-id ID] -- CMD ..." >&2
+  echo "usage: work [enter [enclave]]" >&2
+  echo "       work run [enclave] [--app-id ID] -- CMD ..." >&2
   exit 2
 }
 
-# Every target this user can enter: enclaves they own, then group-model
-# profiles, one per line, de-duplicated.
+# Every enclave this user can enter: the ones they own.
 _work_targets() {
   _me=$(id -un)
-  {
-    for _e in $(en_names); do
-      en_load "$_e" 2>/dev/null && [ "$EN_OWNER" = "$_me" ] &&
-        printf '%s\n' "$_e"
-    done
-    wc_profiles 2>/dev/null
-  } | sort -u
+  for _e in $(en_names); do
+    en_load "$_e" 2>/dev/null && [ "$EN_OWNER" = "$_me" ] &&
+      printf '%s\n' "$_e"
+  done
 }
 
-# With no target named: the only one, else refuse with the list. Inside a
-# group-model session (WORK_PROFILE set by the re-exec) the session's own
-# profile is the answer, as before, so a nested `work run -- CMD` stays put.
+# With no enclave named: the only one, else refuse with the list.
 _work_pick() {
   [ -n "$prof" ] && return 0
-  [ "${WORK_REEXEC:-}" = 1 ] && return 0
-  [ -n "${WORK_PROFILE:-}" ] && return 0
   _all=$(_work_targets)
   _n=$(printf '%s' "$_all" | grep -c . || :)
-  [ "$_n" -eq 0 ] && return 0
+  if [ "$_n" -eq 0 ]; then
+    echo "work: no enclave of yours is declared" >&2; return 1; fi
   if [ "$_n" -eq 1 ]; then prof=$_all; return 0; fi
   # conventions: allow -- work's own separator, the syntax the user types.
-  echo "work: $_n enclaves configured ($(echo $_all)); name one:" \
+  echo "work: $_n enclaves declared ($(echo $_all)); name one:" \
     "work enter <name>, or work run <name> -- CMD" >&2
   return 1
 }
@@ -186,12 +162,11 @@ _work_enclave() {
 mode=enter
 prof=
 app_id=
-if [ "${WORK_REEXEC:-}" = 1 ]; then prof=${WORK_PROFILE:-}; fi
 
 case "${1:-}" in
   enter)
     shift
-    # An optional profile, and nothing else. A stray word here is an error
+    # An optional enclave, and nothing else. A stray word here is an error
     # rather than a command, which is the whole point of the closed verb set.
     if [ "$#" -gt 0 ]; then
       case $1 in --|-*) usage ;; esac
@@ -202,15 +177,16 @@ case "${1:-}" in
   run)
     mode=run
     shift
-    # The profile slot is positional and ends at `--`, which is MANDATORY for
+    # The enclave slot is positional and ends at `--`, which is MANDATORY for
     # run: without it, `work run npm test` would need a name lookup to know
-    # whether `npm` is a profile, and that guess is what this grammar removes.
+    # whether `npm` is an enclave, and that guess is what this grammar
+    # removes.
     if [ "${1:-}" != -- ] && [ "${1:-}" != --app-id ]; then
       [ "$#" -gt 0 ] || usage
       case $1 in -*) usage ;; esac
       prof=$1; shift
     fi
-    # The one option, in a fixed slot after the profile: the APP's id, for
+    # The one option, in a fixed slot after the enclave: the APP's id, for
     # the unit a no-terminal launch runs in. An empty or missing value is a
     # usage error rather than "no id", so a caller's unset variable is
     # caught here instead of silently naming the unit after argv[0].
@@ -227,153 +203,7 @@ case "${1:-}" in
   *) usage ;;
 esac
 
-# --- the enclave-user model (docs/enclave-user.md) ----------------------------
-# During the transition both models exist. A target in the REGISTRY is an
-# enclave with its own account, entered as that account; anything else is a
-# group-model profile, entered as before.
-[ -r "$_wc_libdir/enclave_lib" ] && . "$_wc_libdir/enclave_lib"
-command -v en_load >/dev/null 2>&1 && {
-  _work_pick || exit 1
-  if [ -n "$prof" ] && [ -f "$SEV_ENCLAVES_DIR/$prof" ]; then
-    _work_enclave "$@"; exit $?
-  fi
-}
-
-_rc=0; wc_load "$prof" || _rc=$?
-if [ "$_rc" != 0 ]; then
-  [ "$_rc" = 1 ] && echo "work: no work profile provisioned" >&2
-  exit 1
-fi
-
-# Acquire the group once via a same-uid sudo, then re-enter. sudo scrubs the
-# environment, so forward the live SESSION RESOURCES nothing downstream can
-# reconstruct: SSH_AUTH_SOCK, and the Wayland/X display + runtime dir so an app
-# in here can still reach the system clipboard to PASTE (copy out is an OSC 52
-# escape and needs none of this). Same uid, so this crosses no boundary, because
-# the
-# wall is the group ACL on work_dir, untouched. Anything else the session wants
-# is the enclave's .workrc to set. WORK_REEXEC guards a loop with no sudoers.
-#
-# The re-exec forwards a NORMALISED argv (`run -- CMD`, or `enter`), never the
-# user's original words: the profile is already resolved and travels in
-# WORK_PROFILE, so re-parsing cannot reach a different answer than this pass
-# did. Membership is asked through the reader's wc_group_rank, the same
-# implementation `severance current` uses, so entry and query cannot drift.
-_rank=0; wc_group_rank || _rank=$?
-if [ "$_rank" = 2 ]; then
-  if [ "${WORK_REEXEC:-}" = 1 ]; then
-    echo "work: could not acquire '$WC_GROUP' group (check sudoers)" >&2
-    exit 1
-  fi
-  if [ "$mode" = run ]; then set -- run -- "$@"; else set -- enter; fi
-  exec sudo -u "$(id -un)" -g "$WC_GROUP" env WORK_REEXEC=1 \
-    WORK_PROFILE="$WC_PROFILE" \
-    ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} \
-    ${WAYLAND_DISPLAY:+WAYLAND_DISPLAY="$WAYLAND_DISPLAY"} \
-    ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR"} \
-    ${DISPLAY:+DISPLAY="$DISPLAY"} \
-    "$self" "$@"
-fi
-
-# The re-exec handshake is done here (group acquired, profile resolved above).
-# WORK_REEXEC was EXPORTED into this process; unset it so it does NOT leak to
-# children. Otherwise a nested `work run ...` from inside the session sees
-# WORK_REEXEC=1 and takes the "profile already resolved" branch, pinning the
-# nested call to the OUTER enclave. WORK_PROFILE is KEPT, because it is real
-# session
-# state (wc_load reads it as the current enclave for a bare `work`); only the
-# re-exec flag must not survive.
-unset WORK_REEXEC
-
-unset ANTHROPIC_API_KEY
-
-# The table is read in a PIPELINE, whose subshell cannot export into us, so the
-# assignments are generated to a temp file and sourced. mktemp, not a fixed
-# path: this runs as the login user in a shared /tmp.
-_tools_env=$(mktemp "${TMPDIR:-/tmp}/work-tools.XXXXXX")
-
-# WORK_HOME: the sealed enclave root (= work_dir). Point every work-scoped tool
-# at its dir UNDER it, so all work credential stores live behind the ONE gate
-# (docs/work-home.md). These are EXPLICIT, per-tool overrides ONLY, and we do
-# NOT
-# set HOME or XDG_CONFIG_HOME (never hijack an implicitly-resolved var; that
-# would silently over-capture personal config).
-export WORK_HOME="$WC_DIR"
-
-# Point each tool at its dir under the config root, FROM THE TABLE
-# (share/tools + tools.d drop-ins) rather than a list hardcoded here. A row
-# with `-` for its variable sets none. Exported unconditionally, whether or not
-# the tool is installed: a variable naming a dir for an absent tool is
-# harmless, and probing PATH per tool on every `work` would not be free.
-wc_tools | while read -r _tool _env _dir _seal; do
-  [ "$_env" = - ] && continue
-  printf "export %s='%s'\n" "$_env" "$WC_CONFIG_ROOT/$_dir"
-done > "$_tools_env"
-. "$_tools_env"
-rm -f "$_tools_env"
-
-# LAST, so it beats the table: claude's dir is the one a record may OVERRIDE
-# (the claude_config key), and an override that the generic table then
-# clobbered would be a setting that silently did nothing. The table row still
-# governs whether that dir is sealed.
-export CLAUDE_CONFIG_DIR="$WC_CLAUDE_CONFIG"
-
-# Point docker at THIS enclave's rootless-docker runner socket (the runner:
-# /run/<runner>/docker.sock, group <group> 0660, so a work session reaches it by
-# group, a personal process gets EACCES). Without this, `docker` in a work
-# session falls to the default socket (the masked system daemon) and fails
-# "permission denied", which is what breaks testcontainers/e2e. Set for BOTH
-# the command and interactive forms below; harmless if the runner is not up yet
-# (docker then fails "cannot connect", which the runner check flags).
-[ -n "$WC_RUNNER" ] && export DOCKER_HOST="unix:///run/$WC_RUNNER/docker.sock"
-
-# `run`: one command in context, exiting with its status. Unset any inherited
-# $ENV so it cannot leak into the command's children (it collides with apps that
-# read ENV as a config var), then source the enclave rc so `work run` gets the
-# same work-tree env as the interactive shell below. Keyed on $mode, not on
-# $#: the grammar already decided, and re-deciding from argv here is how the
-# two could disagree.
-if [ "$mode" = run ]; then
-  cd "$WC_DIR" 2>/dev/null || true
-  unset ENV
-  # NOTHING about this box's shell framework is known here. A session's
-  # environment (PATH, toolchain managers, history) is the ENCLAVE's business
-  # and lives in its .workrc, sourced below in BOTH this path and the
-  # interactive one. work used to source ~/lib/load_helper_funcs and call
-  # env_load/sh_history_start by name, because a specific provisioner's private
-  # dotfile convention, hardcoded into the boundary, and not even a public
-  # tool. It also made a standalone box's interactive session fail outright,
-  # since the rc wrote that source line unconditionally.
-  if [ -r "$WC_DIR/.workrc" ]; then set +eu; . "$WC_DIR/.workrc"; set -eu; fi
-  exec "$@"
-fi
-
-# Interactive: point $ENV at a throwaway rc that sets the prompt and then hands
-# off to the enclave's own .workrc. Every POSIX shell sources $ENV
-# interactively, so no per-shell case. Not exec'd, so the trap cleans up the rc.
-#
-# The rc is deliberately THIN: severance sets what it knows (the prompt names
-# the enclave) and the enclave sets everything else. PATH, toolchains and
-# history are not the boundary's business.
-cd "$WC_DIR" 2>/dev/null || cd "$HOME"
-rc=$(mktemp "${TMPDIR:-/tmp}/work-rc.XXXXXX")
-trap 'rm -f "$rc"' EXIT INT TERM
-# The block emits LITERAL shell into the rc; $-expressions are meant to stay
-# unexpanded until the rc is sourced, so single quotes are correct here.
-# shellcheck disable=SC2016
-{
-  # The enclave's own NAME, not a separate display string: one name for the
-  # boundary everywhere. An enclave wanting a different prompt re-sets PS1 in
-  # its .workrc, sourced LAST below, because a display preference belongs with
-  # the
-  # enclave, not in the boundary's record.
-  printf "PS1='[%s]\$ '\n" "$WC_PROFILE"
-  # $ENV was only the bootstrap path to this rc; unset it so it does not leak
-  # into children (it collides with apps that read ENV as a config var, e.g.
-  # dotenv/Next), then source the enclave's own rc LAST so it can re-set ENV.
-  echo 'unset ENV'
-  printf '[ -r "%s/.workrc" ] && . "%s/.workrc"\n' "$WC_DIR" "$WC_DIR"
-} > "$rc"
-echo "work: $WC_PROFILE (group=$WC_GROUP account=$WC_CLAUDE_CONFIG)" >&2
-echo "work: type 'exit' to leave." >&2
-ENV="$rc" "${SHELL:-/bin/sh}" -i
+_work_pick || exit 1
+[ -f "$SEV_ENCLAVES_DIR/$prof" ] || {
+  echo "work: no such enclave: $prof" >&2; exit 1; }
+_work_enclave "$@"

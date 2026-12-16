@@ -1,16 +1,11 @@
 #!/bin/sh
-# severance - the work/personal ZDR boundary as a standalone gadget: profile
-# records, the sealed kernel wall (2770 root:group tree + ACLs + git identity
-# split), and the per-enclave rootless-docker runner. Runs standalone (a box
-# with no host) or driven by a host provisioner as a thin delegator.
-#
-#   severance seal   [profile...]      provision the boundary (privileged)
-#   severance runner [profile...]      provision the rootless-docker runner
-#   severance check  [--seal|--runner] audit; non-zero on drift (bare = both)
+# severance - the work/personal boundary: one dedicated account per enclave,
+# so the uid is the wall (docs/enclave-user.md). This CLI declares,
+# provisions, audits and retires enclaves, and answers which enclave a
+# process belongs to.
 #
 # Self-locates its lib/share beside the binary (through any install
-# symlink). Idempotent; privileged verbs prompt sudo
-# once up front (a no-op when a cache is already warm, e.g. under a host).
+# symlink). The root-run verbs refuse a user-writable copy of themselves.
 set -eu
 
 _self=$0
@@ -36,9 +31,6 @@ usage: severance <command> [args]
                              at ~/.local/share/severance and link bin + man
                              into ~/.local. A spelling of './setup.sh install',
                              so it needs a checkout; it configures no other tool
-  list                       provisioned profiles (* marks the default)
-  show   [profile]           the resolved settings, as a human report
-  use    <profile>|--clear   set (or clear) the default-profile marker
   current                    which enclave THIS process is in (its name, or
                              nothing); non-zero only if it cannot tell
   enclave-of pid|uid N       which enclave another process or account is in
@@ -48,29 +40,17 @@ usage: severance <command> [args]
   enclave provision [name..] make declared enclaves real: account, subids,
                              linger, share dir, environment (as root)
   enclave check [name..]     audit them; non-zero on drift
-  init   <name> [key=val..]  scaffold a new profile record
-  seal   [profile...]        provision the work boundary (privileged)
-  runner [profile...]        provision the rootless-docker runner (privileged)
-  forget <profile> [--purge] decommission: tear down the runner (--purge also
-                             removes the record; the tree stays sealed, and
-                             the group goes once the tree is gone)
   forget <enclave> [--purge] retire an enclave (as root): the account goes,
                              its home is KEPT root-owned as .retired-<stamp>;
                              --purge deletes the home and the record
-  check  [--seal|--runner]   audit; non-zero on drift (bare = both + validate)
-  validate [profile]         lint profile records (before they provision)
-  doctor                     whole-boundary health (install + wall + runner)
-  guard                      ZDR refuse: exit 1 inside a work tree without
-                             the enclave group
 
-machine interface -- the STABLE contracts, consumed by other tools. Their
+machine interface: the STABLE contracts, consumed by other tools. Their
 output shape and exit codes do not change silently: a change to either is a
 BREAKING change, recorded in docs/breaking-changes.md, and the retired
 spelling fails loud rather than being quietly aliased:
   current                    THIS process: exit 0 = answered (one word, or
                              nothing when it is in no enclave); exit 2 =
                              could NOT answer
-  guard                      exit 0 ok / 1 refuse. Message on stderr.
   enclave-of pid PID         ANOTHER process or account, from anywhere:
   enclave-of uid UID         exit 0 and the enclave's name; 1 = in none
                              (silent); 2 = could NOT answer (bad argument,
@@ -81,7 +61,7 @@ spelling fails loud rather than being quietly aliased:
                              tray. exit 0 = the list is COMPLETE; exit 1 = a
                              record could not be read (named on stderr), and
                              the list must not be treated as complete
-There is deliberately nothing else. `show` is a human report, not a contract.
+There is deliberately nothing else.
 EOF
   exit 2
 }
@@ -91,38 +71,27 @@ cmd=${1:-}
 case $cmd in
   install)   . "$SEV_LIB/install_lib"; sev_setup install ;;
   uninstall) . "$SEV_LIB/install_lib"; sev_setup uninstall ;;
-  list)    . "$SEV_LIB/profile_lib"; sev_list "$@" ;;
-  show)    . "$SEV_LIB/profile_lib"; sev_show "$@" ;;
-  use)     . "$SEV_LIB/profile_lib"; sev_use "$@" ;;
-  current) . "$SEV_LIB/profile_lib"; sev_current "$@" ;;
-  enclaves) sev_enclaves "$@" ;;
-  enclave-of) . "$SEV_LIB/profile_lib"; sev_enclave_of "$@" ;;
+  current)    sev_current "$@" ;;
+  enclaves)   sev_enclaves "$@" ;;
+  enclave-of) sev_enclave_of "$@" ;;
   enclave)  . "$SEV_LIB/provision_lib"; sev_enclave "$@" ;;
-  init)    . "$SEV_LIB/profile_lib"; sev_init "$@" ;;
-  seal)    sev_sudo_prime; . "$SEV_LIB/seal_lib";   sev_seal "$@" ;;
-  runner)  sev_sudo_prime; . "$SEV_LIB/runner_lib"; sev_runner "$@" ;;
-  forget)  . "$SEV_LIB/forget_lib"; sev_forget "$@" ;;
-  check)    . "$SEV_LIB/check_lib"; sev_check "$@" ;;
-  validate) . "$SEV_LIB/validate_lib"; sev_validate "$@" ;;
-  doctor)   . "$SEV_LIB/doctor_lib"; sev_doctor "$@" ;;
-  guard)    . "$SEV_LIB/guard_lib"; sev_guard "$@" ;;
-  # `context resolve|guard` was a CONSUMER's vocabulary on severance's binary:
-  # two questions welded together because one integration asked them that way.
-  # resolve retired into `current`; guard is a top-level verb. Kept as a loud
-  # error, not a silent alias: a stale caller must be FIXED, not quietly served
-  # by a shim that hides which spelling is live.
-  #
-  # Exit 1, NOT the conventional 2 for a usage error, because 2 is already
-  # spoken for in the guard contract this verb used to serve: a veto seam that
-  # reads 2 as "warn, then PROCEED" and anything else as "refuse". A retired
-  # boundary verb must fail CLOSED. Exiting 2 here turned a stale hook into a
-  # silently disabled ZDR guard, which is the precise failure this whole verb
-  # exists to prevent.
+  forget)   . "$SEV_LIB/provision_lib"; sev_forget "$@" ;;
+  # The GROUP MODEL's verbs (breaking-changes 24). A loud error, not an
+  # unknown command, so a stale caller learns why. Exit 1, NOT 2: `guard`
+  # was a veto contract in which 2 meant "warn, then PROCEED", and a retired
+  # boundary verb must fail CLOSED.
+  list|show|use|init|seal|runner|check|validate|doctor|guard)
+    echo "severance: '$cmd' is retired with the group model" \
+      "(docs/breaking-changes.md 24)." >&2
+    echo "  Enclaves are accounts now: severance enclaves, enclave" \
+      "check, current." >&2
+    exit 1 ;;
+  # `context resolve|guard` was a consumer's vocabulary on severance's binary
+  # (breaking-changes 1). Exit 1 for the same fail-closed reason.
   context)
     echo "severance: 'context' is retired." >&2
     echo "  context resolve -> severance current (prints nothing, not" >&2
     echo "                     'personal', when outside an enclave)" >&2
-    echo "  context guard   -> severance guard" >&2
     exit 1 ;;
   ''|-h|--help|help) _usage ;;
   *) echo "severance: unknown command: $cmd" >&2; _usage ;;

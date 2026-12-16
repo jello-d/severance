@@ -401,7 +401,7 @@ fgt() {
   env SEVERANCE_ENCLAVES_DIR="$ED" SEVERANCE_HOME_ROOT="$HR" \
     SEVERANCE_SHARE_ROOT="$T/run" TMPDIR="$T/tmp" \
     SUBUID="$T/subuid" SUBGID="$T/subgid" LINGER_DIR="$T/linger" \
-    TMPFILES_DIR="$T/tmpfiles" WC_PROFILES_DIR="$T/profiles" \
+    TMPFILES_DIR="$T/tmpfiles" \
     SYSTEMD_UNIT_DIR="$T/units" LOGIN_DEFS="$T/login.defs" \
     SYSTEMD_USER_UNIT_DIR="$T/userunits" \
     PATH="$T/bin:$PATH" ${DRY+SEVERANCE_DRYRUN=1} ${GONE+GONE=$GONE} \
@@ -444,12 +444,12 @@ out=$(fgt acme --purge) || fail "forget --purge (dry) failed: $out"
 want "dry-run: userdel -r alice-acme" "purge does not delete the home"
 want "dry-run: rm -f $ED/acme" "purge does not remove the record"
 
-# A name that is both a profile and an enclave is refused, not guessed.
-mkdir -p "$T/profiles"; printf 'work_dir=/w/acme\n' > "$T/profiles/acme"
-rc=0; out=$(fgt acme 2>&1) || rc=$?
-[ "$rc" = 1 ] || fail "an ambiguous forget exited $rc"
-case $out in *"both an enclave and a profile"*) ;; *) fail "$out" ;; esac
-rm -f "$T/profiles/acme"
+# A name that is no enclave is refused by name; two names are a usage error.
+rc=0; out=$(fgt nosuch 2>&1) || rc=$?
+case "$rc $out" in "1 "*"no such enclave: nosuch"*) ;;
+  *) fail "forget of an unknown name: rc=$rc '$out'" ;; esac
+rc=0; fgt acme other >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] || fail "forget with two names: rc=$rc, want 2"
 
 # THE REAL PATH, stubbed: the account is gone only when passwd says so.
 unset DRY

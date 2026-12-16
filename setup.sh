@@ -5,7 +5,7 @@
 #
 #   ./setup.sh install     place the payload, link bin + man, retire the old
 #   ./setup.sh uninstall   remove the links, then the payload
-#   ./setup.sh check       audit the install, then `severance check`
+#   ./setup.sh check       audit the install
 #   ./setup.sh paths       every root this package owns (KIND<TAB>PATH)
 #   ./setup.sh test        run the in-repo test suite (test/run)
 #   ./setup.sh version     the packaged version
@@ -25,10 +25,8 @@
 # provisioned box that source is a provisioner's pinned clone in a cache,
 # which is re-cloned on every sweep and wiped on demand. So all five were
 # dangling links waiting for a cache wipe, and for THIS package that is not a
-# cosmetic failure: `work` is the sole sudo entry point, `severance guard` is
-# what a consumer calls in order to be REFUSED, and the reader integrators
-# source was reached through ~/.local/libexec/severance. A guard that
-# cannot be executed does not refuse anything.
+# cosmetic failure: `work` is the sole sudo entry point, and a boundary
+# command that cannot be executed enforces nothing.
 #
 # WHY bin, lib, libexec, share AND man ALL LIVE INSIDE THE ONE PAYLOAD:
 # bin/severance resolves its own real path and reads ../lib and ../share as
@@ -75,7 +73,6 @@ else
 fi
 _man=$_shr/man
 _pay=$_shr/$PKG
-_cfg=${XDG_CONFIG_HOME:-$HOME/.config}
 # THE RETIRED ROOT, named once so install, uninstall and check all act on the
 # same spelling instead of each writing it out and drifting.
 _oldlib=$PREFIX/libexec/$PKG
@@ -138,11 +135,10 @@ _man_pages() {
 # _payload_stage: build the new payload beside the live one and swap it in.
 #
 # STAGED AND SWAPPED, never emptied in place. severance is not a long-running
-# daemon, but `severance guard` and `severance current` are called from other
-# tools' hooks at arbitrary moments, and emptying the payload first would make
-# the guard UNRUNNABLE for the length of a copy. A hook that cannot run is a
-# hook that does not refuse, so the window matters more here than the few
-# milliseconds it lasts. Two renames is as close to atomic as a directory gets.
+# daemon, but `severance current` and `work` are called from other tools'
+# hooks and launchers at arbitrary moments, and emptying the payload first
+# would make them UNRUNNABLE for the length of a copy. Two renames is as
+# close to atomic as a directory gets.
 _payload_stage() {
   _ps_new=$_pay.new
   _ps_old=$_pay.old
@@ -163,10 +159,11 @@ _payload_stage() {
   done
   # A PARTIAL PAYLOAD IS WORSE THAN NO PAYLOAD, because the commands still
   # install and still run: bin/severance self-locates ../lib, so a copy
-  # missing the reader produces a severance that cannot answer and a `work`
-  # that cannot find its profiles, at a path that looks installed. Checked
+  # missing the registry reader produces a severance that cannot answer and
+  # a `work` that cannot find its enclaves, at a path that looks installed.
+  # Checked
   # before the swap, so a failed copy leaves the live payload untouched.
-  for _r in bin/severance bin/work lib/work-context_lib share/tools \
+  for _r in bin/severance bin/work lib/enclave_lib \
             share/units/severance-dockerd@.service libexec/work-session \
             libexec/work-launch \
             share/units/severance-display@.service \
@@ -202,8 +199,8 @@ _payload_stage() {
 
 # _retire_old_layout: a LAYOUT switch removes the layout it replaces. A
 # surviving ~/.local/libexec/severance is the two-copies hazard in another
-# dress: it is where every integrator was told to find the reader, so leaving
-# it means half the fleet keeps sourcing a copy that no longer moves.
+# dress: it is where integrators were once told to find a reader, so leaving
+# it means a tool may keep sourcing a copy that no longer moves.
 _retire_old_layout() {
   if [ ! -e "$_oldlib" ] && [ ! -L "$_oldlib" ]; then return 0; fi
   case $_oldlib in
@@ -222,29 +219,14 @@ _path_hint() {
   esac
 }
 
-# What severance does NOT do: wire other tools up to itself. install places this
-# package and stops there.
-#
-# It used to write an include.path into the user's global git config and drop a
-# hook into a consumer's config dir. Nobody installing a work/personal boundary
-# expects it to edit their git config, and special-casing git, of all things, is
-# the tell that it was the wrong layer. Which boxes get which integration is the
-# integrator's call: a provisioner places these, or a human does.
-#
-# It also ships no adapter for anyone. A copy of severance's own verbs living in
-# this repo for a consumer's benefit could only go stale, and did. The CLI is
-# the contract; a one-line hook calling it belongs with whoever owns the box,
-# and checking that hook belongs to whoever declared the seam.
+# What severance does NOT do: wire other tools up to itself. install places
+# this package and stops there. It ships no adapter for anyone either: the
+# CLI is the contract, and a one-line hook calling it belongs with whoever
+# owns the box.
 _wiring_hint() {
-  echo "$PKG: integrations are NOT wired by install (by design)."
-  echo "  Run 'severance doctor' to see what is missing. To wire by hand:"
-  echo "    git identity split:"
-  echo "      git config --global --add include.path \\"
-  echo "        $_cfg/git/work-context.gen"
-  echo "  A consumer that reads severance (a credential router, a session"
-  echo "  manager) drops in its own one-line hook calling 'severance"
-  echo "  current' or 'severance guard'. severance ships none: its CLI is"
-  echo "  the interface, and a copy of it here could only go stale."
+  echo "$PKG: integrations are NOT wired by install (by design). A"
+  echo "  consumer that reads severance drops in its own one-line hook"
+  echo "  calling 'severance current'."
 }
 
 do_install() {
@@ -273,7 +255,8 @@ do_install() {
   fi
   _path_hint
   _wiring_hint
-  echo "$PKG: next: severance init <name>, then severance seal."
+  echo "$PKG: next, as root from the shared install: severance enclave" \
+    "add <name> owner=<user>, then severance enclave provision."
 }
 
 do_uninstall() {
@@ -298,20 +281,10 @@ do_uninstall() {
     esac
   fi
   echo "$PKG: removed the links under $PREFIX."
-  # A REMOVAL THAT KEPT THINGS MUST SAY SO, or "uninstalled" reads as "gone"
-  # while a profile record and a generated git fragment sit on disk. These are
-  # not the package's to delete: a record names a sealed tree that still
-  # exists, and the wall itself is kernel state no uninstall can undo.
-  echo "$PKG: KEPT what is yours, including the SEALED WORK TREES. Delete"
-  echo "  these by hand if you mean to, and note the wall outlives the"
-  echo "  package: a 2770 root:<group> tree stays sealed until root changes"
-  echo "  it ('severance forget <profile> --purge' before uninstalling is"
-  echo "  the orderly route)."
-  do_paths | while IFS="$(printf '\t')" read -r _k _v; do
-    case $_k in
-    config) if [ -e "$_v" ]; then echo "$PKG:   $_k  $_v"; fi ;;
-    esac
-  done
+  # A REMOVAL THAT KEPT THINGS MUST SAY SO: enclaves are accounts and homes
+  # that no user-level uninstall can or should remove.
+  echo "$PKG: KEPT every enclave (its account, home and registry record);"
+  echo "  retire one with 'severance forget <enclave>' as root."
 }
 
 do_check() {
@@ -353,17 +326,15 @@ do_check() {
     fi
   done
   # A RETIRED LAYOUT PATH THAT SURVIVED. A FAIL rather than a WARN, unlike
-  # mux's equivalent, because this one is a PUBLISHED path: integrators were
-  # told to source ~/.local/libexec/severance/work-context_lib, so a surviving
-  # copy is not merely stale, it is a second reader that other tools may still
-  # be reading while this payload moves on without it.
+  # mux's equivalent, because this one was a PUBLISHED path: integrators
+  # were told to source a reader there, so a surviving copy is a second
+  # reader a tool may still be reading.
   if [ -e "$_oldlib" ] || [ -L "$_oldlib" ]; then
     bad "retired layout path survives: $_oldlib (re-run install to drop it)"
   else
     ok "no retired layout path"
   fi
-  if [ "$_sys" = 1 ]; then _check_root_owned; return; fi
-  "$_root/bin/$PKG" check || RC=1      # the live boundary, severance's own verb
+  if [ "$_sys" = 1 ]; then _check_root_owned; fi
 }
 
 # Root EXECUTES this tree, so nothing in it may be writable by anyone else:
@@ -397,10 +368,9 @@ _check_root_owned() {
 # itself resolve, so a root cannot be renamed in one place and still reported
 # from here. A hand-written list would reintroduce exactly that drift.
 #
-# NO state, cache or runtime root: severance keeps none. Its durable state is
-# the KERNEL's (a group, a sealed tree's mode and ACLs) plus the per-profile
-# records below, which is the whole point of the design and is why there is
-# nothing here to clean up but config.
+# NO state, cache or runtime root, and no USER config: an enclave's durable
+# state is an account, its home and the system registry, all root's, so
+# only the SHARED install declares a config root.
 do_paths() {
   for _c in $(_cmds); do
     [ "$_sys" = 0 ] && _published "$_c" && continue
@@ -412,8 +382,6 @@ do_paths() {
     printf 'config\t%s\n' "${SEVERANCE_ENCLAVES_DIR:-/etc/$PKG/enclaves}"
     return 0
   fi
-  printf 'config\t%s\n' "$_cfg/$PKG"
-  printf 'config\t%s\n' "$_cfg/git/work-context.gen"
 }
 
 _U="usage: setup.sh [install|uninstall|check|paths [--system]|test|version"

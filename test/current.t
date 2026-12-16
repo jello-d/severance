@@ -1,27 +1,19 @@
 #!/bin/sh
-# test/current.t - behavioral test for `severance current`, the one answer to
-# "which enclave is this process in", and for the profile-name / work_group
-# rules that decide what it publishes.
+# test/current.t - `severance current`, the one answer to "which enclave is
+# THIS process in", by uid (enclave-of, for another process or a uid, is
+# enclaves.t's). The registry is a scratch dir; `id` and `getent` are stubbed
+# so this process can stand as an enclave account without one existing.
 #
-# Exercised END TO END against REAL groups: the test builds profile records
-# whose work_group names a group this user actually holds, so the
-# primary/supplementary ranking is read out of the real id(1) and the real
-# /proc rather than a stub that could agree with a wrong implementation. The
-# only stub is `sudo`, present to PROVE it is never reached: `current` is a
-# query on the query binary and must never prompt, so it cannot hang with no
-# TTY.
-#
-# Nothing outside the scratch dir is read or written: WC_PROFILES_DIR and
-# WC_DEFAULT_FILE point into T, so the box's own profiles never load.
+# Nothing outside the scratch dir is read or written.
 set -eu
 
 . "$(dirname "$0")/harness_lib"
 harness_init current
 
 SEV=$HERE/bin/severance
-WCLIB=$HERE/lib/work-context_lib
-PG=$T/pg
-mkdir -p "$PG" "$T/bin"
+ED=$T/enclaves
+ME=$(id -un)
+mkdir -p "$ED" "$T/bin"
 
 # The sudo tripwire: loud, and leaves evidence a later assertion checks.
 { echo '#!/bin/sh'
@@ -29,146 +21,52 @@ mkdir -p "$PG" "$T/bin"
   printf 'touch %s/sudo-called\n' "$T"
   echo 'exit 1'
 } > "$T/bin/sudo"
-chmod +x "$T/bin/sudo"
+# AS=<uid> makes `id -u` answer that uid; getent knows uid 990 as the
+# enclave's account and passes everything else to the real one.
+{ echo '#!/bin/sh'
+  echo '[ -n "${AS:-}" ] && [ "$*" = -u ] && { echo "$AS"; exit 0; }'
+  echo 'exec /usr/bin/id "$@"'
+} > "$T/bin/id"
+{ echo '#!/bin/sh'
+  printf '[ "$1 $2" = "passwd 990" ] &&\n'
+  printf '  { echo "%s-acme:x:990:990::/home/%s-acme:/bin/sh"; exit 0; }\n' \
+    "$ME" "$ME"
+  echo 'exec /usr/bin/getent "$@"'
+} > "$T/bin/getent"
+chmod +x "$T/bin/sudo" "$T/bin/id" "$T/bin/getent"
 
-# Run severance against the scratch profiles. The ambient work vars are unset
-# so a run from INSIDE a real work session cannot leak a profile in.
 sev() {
-  env -u WORK_PROFILE -u WORK_REEXEC -u WC_CONFIG -u SEVERANCE_PROFILES_DIR \
-    WC_PROFILES_DIR="$PG" WC_DEFAULT_FILE="$T/default" \
-    NO_COLOR=1 PATH="$T/bin:$PATH" \
+  env SEVERANCE_ENCLAVES_DIR="$ED" NO_COLOR=1 PATH="$T/bin:$PATH" \
     sh "$SEV" "$@"
 }
 
-# Write a record: mkprof <name> <group>
-mkprof() { printf 'work_group=%s\nwork_dir=/tmp/wk-%s\n' "$2" "$1" > "$PG/$1"; }
+# --- no enclaves: answered, and the answer is nothing ------------------------
+rc=0; out=$(sev current 2>&1) || rc=$?
+[ "$rc $out" = "0 " ] || fail "no registry: rc=$rc out='$out', want 0 and ''"
 
-# Real groups to rank against. PRIMARY is this process's primary group; SUPP is
-# a supplementary one (any group from the full set that is not the primary).
-# NONE names no group at all, so it can never match.
-PRIMARY=$(id -gn)
-SUPP=$(for g in $(id -Gn); do
-         [ "$g" = "$PRIMARY" ] || { echo "$g"; break; }
-       done)
-NONE=severance-no-such-group
+# --- a personal process beside an enclave: still nothing, still exit 0 -------
+# Consumers read a non-zero exit as "refuse to act", so "in none" must stay
+# exit 0 and silent.
+printf 'owner=%s\n' "$ME" > "$ED/acme"
+rc=0; out=$(sev current 2>&1) || rc=$?
+[ "$rc $out" = "0 " ] || fail "personal process: rc=$rc out='$out'"
 
-# --- no profiles provisioned -------------------------------------------------
-out=$(sev current) || fail "current: non-zero exit with no profiles"
-[ -z "$out" ] || fail "current: printed '$out' with no profiles provisioned"
+# --- the enclave's account: its name ----------------------------------------
+rc=0; out=$(AS=990 sev current 2>&1) || rc=$?
+[ "$rc $out" = "0 acme" ] || fail "as the account: rc=$rc out='$out'"
 
-# --- a profile whose group we do NOT hold ------------------------------------
-mkprof alpha "$NONE"
-out=$(sev current) || fail "current: non-zero exit when outside every profile"
-[ -z "$out" ] || fail "current: printed '$out' while outside every profile"
-
-# --- a profile on our PRIMARY group ------------------------------------------
-mkprof alpha "$PRIMARY"
-out=$(sev current) || fail "current: non-zero exit inside a profile"
-[ "$out" = alpha ] || fail "current: got '$out', want 'alpha'"
-
-# --- it SCANS every profile, it does not resolve one -------------------------
-# The match is the LAST record and is not the default marker, so a resolve-one
-# implementation (_wc_resolve's default/sole-profile rule) would answer nothing.
-mkprof alpha "$NONE"
-mkprof zeta "$PRIMARY"
-printf 'alpha\n' > "$T/default"
-out=$(sev current) || fail "current: non-zero exit on a multi-profile box"
-[ "$out" = zeta ] || fail "current: got '$out', want 'zeta' (scan, not resolve)"
-rm -f "$T/default"
-
-# --- it answers with NO default marker and several profiles ------------------
-# _wc_resolve alone returns 4 and prints here; the scan must still answer,
-# and must stay silent doing it.
-err=$(sev current 2>&1 >/dev/null) ||
-  fail "current: non-zero exit with several profiles and no default"
-[ -z "$err" ] || fail "current: wrote to stderr on the normal path: '$err'"
-
-# --- nesting: a PRIMARY match outranks a SUPPLEMENTARY one -------------------
-# Entering enclave A from inside enclave B leaves the pid in both groups, with
-# the inner one made primary by `sudo -g`. The innermost is the one you are in.
-#
-# The names are chosen so the SUPPLEMENTARY match sorts FIRST in the scan: the
-# rank has to beat scan order, so a first-match-wins implementation must fail
-# here rather than coincidentally agree.
-if [ -n "$SUPP" ]; then
-  rm -f "$PG"/*
-  mkprof a-outer "$SUPP"
-  mkprof z-inner "$PRIMARY"
-  out=$(sev current) || fail "current: non-zero exit with two matches"
-  [ "$out" = z-inner ] ||
-    fail "current: got '$out', want 'z-inner' (primary outranks supplementary)"
-
-  # ...and a supplementary match alone still counts: you ARE in that enclave.
-  rm -f "$PG"/*
-  mkprof a-outer "$SUPP"
-  out=$(sev current) || fail "current: non-zero exit on a supplementary match"
-  [ "$out" = a-outer ] ||
-    fail "current: got '$out', want 'a-outer' (supplementary-only match)"
-else
-  echo "current.t: note: single-group user, nesting rank not exercised" >&2
-fi
-
-# --- another process: `enclave-of pid` reads /proc ----------------------------
-# $$ is this test shell, which holds the same groups as the severance child.
-rm -f "$PG"/*
-mkprof alpha "$PRIMARY"
-out=$(sev enclave-of pid $$) || fail "enclave-of pid: non-zero exit"
-[ "$out" = alpha ] || fail "enclave-of pid: got '$out', want 'alpha'"
-
-# A pid naming NO LIVE PROCESS is unanswerable: exit 2, never the "in none"
-# of exit 1, which a caller would take as "personal". Asked WHILE alpha
-# would match for this process, so an implementation that ignored the pid
-# and answered for itself would wrongly print alpha here.
-dead=999999
-while [ -d "/proc/$dead" ]; do dead=$((dead + 1)); done
-rc=0; out=$(sev enclave-of pid "$dead" 2>/dev/null) || rc=$?
-[ "$rc" = 2 ] || fail "enclave-of pid: got rc=$rc for a dead pid, want 2"
-[ -z "$out" ] || fail "enclave-of pid: answered '$out' for a dead pid"
-err=$(sev enclave-of pid "$dead" 2>&1 >/dev/null) || true
-case $err in
-  *"no such process"*) ;;
-  *) fail "enclave-of pid: dead pid did not say why: '$err'" ;;
-esac
-
-# ...and a LIVE pid outside every enclave is exit 1 and silent: answered,
-# "in none", which the two cases above must not be confused with.
-mkprof alpha "$NONE"
-rc=0; out=$(sev enclave-of pid $$ 2>&1) || rc=$?
-[ "$rc" = 1 ] && [ -z "$out" ] ||
-  fail "enclave-of pid outside: rc=$rc '$out', want 1 and silence"
-
-# `current <PID>` is RETIRED, loudly, naming its replacement. Exit 2: a
-# stale caller cannot read the refusal as an answer.
-rc=0; err=$(sev current $$ 2>&1 >/dev/null) || rc=$?
-[ "$rc" = 2 ] || fail "current PID: rc=$rc, want 2 (retired)"
-case $err in *"enclave-of pid"*) ;;
-  *) fail "current PID: refusal does not name enclave-of: '$err'" ;; esac
-
-# --- it prints the PROFILE name, not the group name --------------------------
-rm -f "$PG"/*
-mkprof renamed "$PRIMARY"
-out=$(sev current)
-[ "$out" = renamed ] || fail "current: got '$out', want the profile name"
-[ "$out" = "$PRIMARY" ] && [ "$PRIMARY" != renamed ] &&
-  fail "current: printed the group name, not the profile name"
-
-# --- a broken record is LOUD but does not hide a good answer -----------------
-mkprof zeta "$PRIMARY"
-rm -f "$PG/renamed"
-printf 'bogus_key=1\nwork_dir=/tmp/wk-broken\n' > "$PG/broken"
-out=$(sev current 2>/dev/null) ||
-  fail "current: non-zero exit past a bad record"
-[ "$out" = zeta ] || fail "current: bad record hid the answer (got '$out')"
-err=$(sev current 2>&1 >/dev/null) || true
-case $err in
-  *bogus_key*) ;;
-  *) fail "current: a record that fails to parse was silent" ;;
-esac
-rm -f "$PG/broken"
+# --- a record that does not parse could be this account's: UNANSWERABLE -----
+# Reported as "personal" it would be a false negative on the wall.
+mv "$ED/acme" "$T/acme.aside"
+printf 'owner=%s\nnonsense=1\n' "$ME" > "$ED/acme"
+rc=0; AS=990 sev current >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] || fail "behind a broken record: rc=$rc, want 2"
+mv "$T/acme.aside" "$ED/acme"
 
 # --- argument validation -----------------------------------------------------
-# The keyword is required: a pid and a uid are both numbers, so a bare
-# number is a usage error, never a guess at which one was meant.
+# The pid form moved to `enclave-of pid`; a bare number is a usage error.
+rc=0; sev current 1 >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] || fail "current with an argument: rc=$rc, want 2"
 for bad in "" "pid" "pid notapid" "uid -1" "pid 1 2" "1" "1234" "gid 0"; do
   rc=0
   # shellcheck disable=SC2086
@@ -177,161 +75,21 @@ for bad in "" "pid" "pid notapid" "uid -1" "pid 1 2" "1" "1234" "gid 0"; do
 done
 
 # --- a query NEVER prompts ---------------------------------------------------
-[ -e "$T/sudo-called" ] && fail "current reached sudo"
+[ -e "$T/sudo-called" ] && fail "a query reached sudo"
 
 # --- `context` is retired LOUDLY, not silently aliased -----------------------
-# A stale caller must be fixed, not quietly served by a shim that hides which
-# spelling is live.
-rc=0; sev context resolve >/dev/null 2>&1 || rc=$?
+rc=0; err=$(sev context resolve 2>&1 >/dev/null) || rc=$?
 [ "$rc" = 1 ] || fail "context resolve: got rc=$rc, want 1 (retired)"
-err=$(sev context resolve 2>&1 >/dev/null) || true
 case $err in
   *"severance current"*) ;;
   *) fail "context: retirement message does not name the replacement" ;;
 esac
 
-# --- work_group DERIVES from the profile name --------------------------------
-# End to end: a record with NO work_group, named after a group we really hold,
-# must rank as a match on the derived name alone.
-rm -f "$PG"/*
-printf 'work_dir=/tmp/wk-derived\n' > "$PG/$PRIMARY"
-out=$(sev current) || fail "current: non-zero exit on a derived group"
-[ "$out" = "$PRIMARY" ] ||
-  fail "derive: a record with no work_group did not match (got '$out')"
-rm -f "$PG"/*
-
-printf 'work_dir=/tmp/wk-derived\n' > "$PG/derived"
-rd=". '$WCLIB'; wc_load derived; echo \$WC_GROUP"
-got=$(WC_PROFILES_DIR="$PG" sh -c "$rd")
-[ "$got" = derived ] || fail "derive: WC_GROUP is '$got', want 'derived'"
-
-# An explicit work_group still overrides the derived one.
-printf 'work_group=other\nwork_dir=/tmp/wk-derived\n' > "$PG/derived"
-got=$(WC_PROFILES_DIR="$PG" sh -c "$rd")
-[ "$got" = other ] || fail "derive: override ignored, WC_GROUP is '$got'"
-
-# ...and validate WARNS about that second name, without failing the record.
-rep=$(sev validate derived) ||
-  fail "validate: non-zero on a legal work_group override"
-case $rep in
-  *WARN*"differs from the profile name"*) ;;
-  *) fail "validate: no warning for work_group != profile name" ;;
-esac
-printf 'work_dir=/tmp/wk-derived\n' > "$PG/derived"
-rep=$(sev validate derived) || fail "validate: non-zero on a derived work_group"
-case $rep in
-  *WARN*) fail "validate: warned about a work_group that did not diverge" ;;
-esac
-
-# --- a profile name is linted as a DNS LABEL ---------------------------------
-# The name is the published identity: a group, a path component, and the token
-# consumers use as a socket name or namespace. Underscore is legal in a Unix
-# group and illegal in a DNS label, so it must be caught HERE, at provision
-# time, rather than downstream at use time.
-rm -f "$PG"/*
-for bad in my_work UPPER -lead trail-; do
-  printf 'work_dir=/tmp/wk\n' > "$PG/$bad"
-  sev validate "$bad" >/dev/null 2>&1 &&
-    fail "validate: accepted '$bad' as a profile name"
-  rm -f "$PG/$bad"
-done
-for good in manifest a a-b x9-y; do
-  printf 'work_dir=/tmp/wk\n' > "$PG/$good"
-  sev validate "$good" >/dev/null 2>&1 ||
-    fail "validate: rejected '$good', a valid DNS label"
-  rm -f "$PG/$good"
-done
-
-# `init` refuses a bad name UP FRONT, and writes nothing.
-rc=0; XDG_CONFIG_HOME="$T/cfg" sev init my_work >/dev/null 2>&1 || rc=$?
-[ "$rc" = 2 ] || fail "init: got rc=$rc for an illegal name, want 2"
-[ -e "$T/cfg/severance/profiles/my_work" ] &&
-  fail "init: scaffolded a record for an illegal name"
-
 # --- severance ships NO adapter for any consumer -----------------------------
-# It used to ship one, because a consumer's seam spoke different verbs. A copy
-# of our own verbs living here for someone else's benefit could only go stale,
-# and did: a rename left every deployed copy calling a verb that no longer
-# existed, silently. The CLI is the contract; a one-line hook calling it
-# belongs with whoever owns the box.
+# A copy of our own verbs living here for someone else's benefit could only
+# go stale, and did. The CLI is the contract.
 [ -e "$HERE/share/hooks" ] && fail "severance is shipping an adapter again"
-# setup.sh is in scope because the wiring hint lives there now: it is the
-# installer, so it is where a named consumer would creep back in.
 grep -rq "valet" "$HERE/lib" "$HERE/setup.sh" &&
   fail "the package names a specific consumer"
 
-# `install` must not write into any consumer's config, even with one on PATH.
-# Driven as a PROCESS against a scratch prefix rather than by poking a function,
-# because what matters is what a real install does to a real config root.
-VKC=$T/vk
-mkdir -p "$VKC/bin" "$VKC/cfg/valet-key"
-printf '#!/bin/sh\nexit 0\n' > "$VKC/bin/valet-key"
-chmod +x "$VKC/bin/valet-key"
-inst_out=$(env -i PATH="$VKC/bin:/usr/bin:/bin" HOME="$VKC/home" \
-  PREFIX="$VKC/p" XDG_BIN_HOME="$VKC/p/bin" XDG_DATA_HOME="$VKC/p/share" \
-  XDG_CONFIG_HOME="$VKC/cfg" NO_COLOR=1 sh "$HERE/setup.sh" install 2>&1) ||
-  fail "setup.sh install errored: $inst_out"
-[ -e "$VKC/cfg/valet-key/context" ] &&
-  fail "install wrote into a consumer's config dir"
-case $inst_out in
-  *"NOT wired by install"*) ;;
-  *) fail "install did not say integrations are unwired: '$inst_out'" ;;
-esac
-case $inst_out in
-  *valet*) fail "install's hint names a specific consumer" ;;
-esac
-
-# --- wc_group_rank reports UNANSWERABLE distinctly ---------------------------
-# Exercised directly, because wc_current's up-front existence check normally
-# shields it. Rank 3 is the mid-scan race: the process exits between that check
-# and the read. It must not collapse into rank 2 ("not a member").
-dead=999999
-while [ -d "/proc/$dead" ]; do dead=$((dead + 1)); done
-rk="WC_GROUP=$PRIMARY; wc_group_rank"
-rc=0; WC_PROFILES_DIR="$PG" sh -c ". '$WCLIB'; $rk \"$dead\"" || rc=$?
-[ "$rc" = 3 ] || fail "wc_group_rank: rc=$rc for an unreadable pid, want 3"
-rc=0; WC_PROFILES_DIR="$PG" sh -c ". '$WCLIB'; $rk $$" || rc=$?
-[ "$rc" = 0 ] || fail "wc_group_rank: rc=$rc for our own primary group, want 0"
-rc=0; WC_PROFILES_DIR="$PG" \
-  sh -c ". '$WCLIB'; WC_GROUP=$NONE; wc_group_rank $$" || rc=$?
-[ "$rc" = 2 ] || fail "wc_group_rank: rc=$rc for a live non-member, want 2"
-
-# wc_current must PROPAGATE an unanswerable rank rather than let the remaining
-# profiles decide the answer is personal. That path is the mid-scan race, which
-# cannot be triggered on demand, so wc_group_rank is overridden to force it: a
-# LIVE pid (so the up-front existence check passes) whose rank comes back 3.
-rm -f "$PG"/*
-mkprof one "$NONE"
-mkprof two "$NONE"
-rc=0
-WC_PROFILES_DIR="$PG" sh -c ". '$WCLIB'
-       wc_group_rank() { return 3; }
-       wc_current $$" || rc=$?
-[ "$rc" = 2 ] || fail "wc_current: rc=$rc when a rank was unanswerable, want 2"
-# ...and a plain non-member scan still answers 1, so 2 is not just "any failure"
-rc=0
-WC_PROFILES_DIR="$PG" sh -c ". '$WCLIB'
-       wc_group_rank() { return 2; }
-       wc_current $$" || rc=$?
-[ "$rc" = 1 ] || fail "wc_current: rc=$rc for a live non-member, want 1"
-
-# --- severance does NOT audit a consumer's config ---------------------------
-# It used to grade $XDG_CONFIG_HOME/valet-key/context. Reading and grading
-# another tool's config file is the same shape as writing it, and worse, only
-# that tool can tell an answer from a failure on its own seam. The check moved
-# to the side that declared the seam; what stays here is the ARTIFACT, because
-# severance alone knows its own verbs.
-grep -q valet "$HERE/lib/doctor_lib" &&
-  fail "doctor still reaches into a consumer's config"
-grep -rq "valet-key/context" "$HERE/lib" &&
-  fail "lib still names a consumer's config path"
-
-# --- the retired verb fails CLOSED -------------------------------------------
-# valet-key's guard seam reads exit 2 as "warn, then PROCEED" and anything else
-# as "refuse". A retired boundary verb exiting 2 turns a stale hook into a
-# silently disabled ZDR guard, so it must not be 2.
-rc=0; sev context guard >/dev/null 2>&1 || rc=$?
-[ "$rc" != 2 ] || fail "retired 'context' exits 2 = valet-key PROCEEDS"
-[ "$rc" = 1 ] || fail "retired 'context' exits $rc, want 1 (refuse)"
-
-pass
+pass "by uid: none, personal, the account, a broken record; never prompts"
