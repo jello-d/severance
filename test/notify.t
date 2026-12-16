@@ -29,15 +29,20 @@ _C="'$T'"
 trap 'kill $PIDS 2>/dev/null || :; rm -rf '"$_C" EXIT INT TERM
 
 dbus-daemon --session --nofork --address="$OB" > /dev/null 2>&1 &
-PIDS="$PIDS $!"
+OBUS=$!; PIDS="$PIDS $OBUS"
 dbus-daemon --session --nofork --address="$EB" > /dev/null 2>&1 &
-PIDS="$PIDS $!"
+EBUS=$!; PIDS="$PIDS $EBUS"
 waitfor() {   # <test> <what>
   _i=0
   until eval "$1"; do
     _i=$((_i + 1)); [ "$_i" -lt 100 ] || fail "timed out waiting for $2"
     sleep 0.1
   done
+}
+ended() {   # <pid> <what>: wait, bounded, for a child to exit; sets rc
+  waitfor '[ ! -e /proc/'"$1"' ] ||
+    [ "$(cut -d" " -f3 /proc/'"$1"'/stat 2>/dev/null)" = Z ]' "$2"
+  rc=0; wait "$1" || rc=$?
 }
 waitfor '[ -S "$T/ownbus" ] && [ -S "$T/enclbus" ]' "the private buses"
 
@@ -121,7 +126,7 @@ waitfor 'grep -q ready "$T/owner.log"' "the owner relay"
 [ "$(stat -c %a "$T/share/acme/relay")" = 666 ] || fail "relay socket mode"
 env DBUS_SESSION_BUS_ADDRESS="$EB" SEVERANCE_SHARE_ROOT="$T/share" \
   "$N" enclave acme > "$T/enclave.log" 2>&1 &
-PIDS="$PIDS $!"
+ENCL=$!; PIDS="$PIDS $ENCL"
 waitfor 'grep -q linked "$T/enclave.log"' "the enclave relay to link"
 env DBUS_SESSION_BUS_ADDRESS="$EB" python3 -I "$T/listen.py" \
   > "$T/listen.log" 2>&1 &
@@ -178,6 +183,23 @@ _len=$(tail -1 "$T/notified" | python3 -I -c \
   'import json,sys; print(len(json.loads(sys.stdin.read())["summary"]))')
 [ "$_len" -le 520 ] || fail "a 10000-char summary arrived as $_len chars"
 
+# A second enclave end on the same bus is refused, saying why.
+env DBUS_SESSION_BUS_ADDRESS="$EB" SEVERANCE_SHARE_ROOT="$T/share" \
+  "$N" enclave acme > "$T/second.log" 2>&1 &
+_p=$!; PIDS="$PIDS $_p"
+ended "$_p" "a second enclave relay to give up"
+[ "$rc" = 1 ] && grep -q 'another notification daemon' "$T/second.log" ||
+  fail "a second enclave relay: exit $rc: $(cat "$T/second.log")"
+
+# The enclave's bus closing ends the enclave end with exit 1 (so systemd
+# restarts it), said as that, not as another daemon owning the name.
+kill "$EBUS"
+ended "$ENCL" "the enclave relay to end with its bus"
+[ "$rc" = 1 ] && grep -q "the enclave's bus closed" "$T/enclave.log" ||
+  fail "enclave bus closed: exit $rc: $(cat "$T/enclave.log")"
+grep -q 'another notification daemon' "$T/enclave.log" &&
+  fail "a closed enclave bus was said as another daemon"
+
 # A stop removes the socket.
 kill "$OWNER"
 waitfor '[ ! -e "$T/share/acme/relay" ]' "the relay socket to go"
@@ -188,5 +210,20 @@ rc=0; timeout 10 env DBUS_SESSION_BUS_ADDRESS="$OB" \
   SEVERANCE_SHARE_ROOT="$T/share" "$N" owner acme > /dev/null 2>&1 || rc=$?
 [ "$rc" = 1 ] && [ -f "$T/share/acme/relay" ] ||
   fail "a plain file at the relay path: exit $rc"
+rm -f "$T/share/acme/relay"
 
-pass "marker, hint allowlist, caps, click round trip, stop"
+# The owner's bus closing ends the owner end with exit 1, never 0: GDBus's
+# default SIGTERMs its own process, which read as a stop, and a unit with
+# Restart=on-failure never came back. The socket goes too.
+env DBUS_SESSION_BUS_ADDRESS="$OB" SEVERANCE_SHARE_ROOT="$T/share" \
+  "$N" owner acme > "$T/owner2.log" 2>&1 &
+OWNER=$!; PIDS="$PIDS $OWNER"
+waitfor 'grep -q ready "$T/owner2.log"' "the second owner relay"
+kill "$OBUS"
+ended "$OWNER" "the owner relay to end with its bus"
+[ "$rc" = 1 ] && grep -q "the owner's bus closed" "$T/owner2.log" ||
+  fail "owner bus closed: exit $rc: $(cat "$T/owner2.log")"
+[ ! -e "$T/share/acme/relay" ] || fail "a closed owner bus left the socket"
+
+pass "marker, hint allowlist, caps, click round trip, stop, refusal, \
+each bus closing (exit 1, said as that)"

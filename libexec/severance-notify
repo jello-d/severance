@@ -93,6 +93,21 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+def session_bus(what, fatal):
+    """The session bus, ending the relay through fatal(), loudly, when it
+    closes. GDBus's default on close is to SIGTERM its own process, which
+    the relay's handler would take for a stop: exit 0, and a unit with
+    Restart=on-failure would never come back (measured)."""
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    except GLib.Error as e:
+        die("cannot reach %s: %s" % (what, e.message))
+    bus.set_exit_on_close(False)
+    bus.connect("closed", lambda conn, remote, error: fatal("%s closed"
+                                                            % what))
+    return bus
+
+
 def cap(value, limit):
     return str(value)[:limit] if value is not None else ""
 
@@ -145,9 +160,9 @@ class Line:
 
 # --- owner side ---------------------------------------------------------------
 class Owner:
-    def __init__(self, enclave, path):
+    def __init__(self, enclave, path, fatal):
         self.enclave = enclave
-        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.bus = session_bus("the owner's bus", fatal)
         self.by_owner = {}       # owner id -> (link, enclave id)
         self.bus.signal_subscribe(
             None, IFACE, None, PATH, None, Gio.DBusSignalFlags.NONE,
@@ -246,17 +261,18 @@ class Owner:
 
 # --- enclave side -------------------------------------------------------------
 class Enclave:
-    def __init__(self, enclave, path):
+    def __init__(self, enclave, path, fatal):
         self.enclave = enclave
+        self.fatal = fatal
         self.path = path
         self.link = None
         self.next_id = 1
         self.conn = None
         node = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION)
         self.iface_info = node.interfaces[0]
-        Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME,
-                         Gio.BusNameOwnerFlags.NONE, self._acquired,
-                         None, self._lost)
+        Gio.bus_own_name_on_connection(
+            session_bus("the enclave's bus", fatal), BUS_NAME,
+            Gio.BusNameOwnerFlags.NONE, self._acquired, self._lost)
         self._connect()
 
     def _connect(self):
@@ -284,8 +300,13 @@ class Enclave:
         conn.register_object(PATH, self.iface_info, self._method, None, None)
 
     def _lost(self, conn, name):
-        die("could not own %s on the enclave's bus (another notification "
-            "daemon has it)" % BUS_NAME)
+        # A closed connection loses every name it owned, so this fires on
+        # a bus that went away too; only an OPEN one means another owner.
+        if conn is None or conn.is_closed():
+            self.fatal("the enclave's bus closed")
+        else:
+            self.fatal("could not own %s on the enclave's bus (another "
+                       "notification daemon has it)" % BUS_NAME)
 
     def _method(self, conn, sender, path, iface, method, params, inv):
         if method == "GetCapabilities":
@@ -349,7 +370,6 @@ def main(argv):
     share = os.path.join(os.environ.get("SEVERANCE_SHARE_ROOT",
                                         "/run/severance"), enclave)
     path = os.path.join(share, "relay")
-    loop = GLib.MainLoop()
     if mode == "owner":
         if not os.access(share, os.W_OK):
             die("%s is missing or not writable (is this the owner?)" % share)
@@ -360,28 +380,42 @@ def main(argv):
             os.unlink(path)
         except FileNotFoundError:
             pass
+    loop = GLib.MainLoop()
+    why = []
 
-        # GLib's own signal source: a Python handler would only run when the
-        # interpreter next gets control, which a blocked main loop may never
-        # give it, so a systemd stop could be ignored.
-        def stop():
+    # `fatal(msg)` ends the relay from inside a callback. NEVER die() there:
+    # PyGObject ends the process on a SystemExit raised in a callback, so
+    # main's cleanup (the owner's socket) would not run. fatal records why
+    # and stops the loop instead.
+    def fatal(msg):
+        if not why:
+            why.append(msg)
+        loop.quit()
+
+    # GLib's own signal source: a Python handler would only run when the
+    # interpreter next gets control, which a blocked main loop may never
+    # give it, so a systemd stop could be ignored.
+    def stop():
+        loop.quit()
+        return False
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, stop)
+    try:
+        if mode == "owner":
+            Owner(enclave, path, fatal)
+            print("ready: owner relay on %s" % path, flush=True)
+        else:
+            Enclave(enclave, path, fatal)
+            print("ready: enclave relay for %s" % enclave, flush=True)
+        loop.run()
+    finally:
+        if mode == "owner":
             try:
                 os.unlink(path)
             except FileNotFoundError:
                 pass
-            loop.quit()
-            return False
-        Owner(enclave, path)
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, stop)
-        print("ready: owner relay on %s" % path, flush=True)
-    else:
-        Enclave(enclave, path)
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig,
-                                 lambda: loop.quit() or False)
-        print("ready: enclave relay for %s" % enclave, flush=True)
-    loop.run()
+    if why:
+        die(why[0])
 
 
 if __name__ == "__main__":
