@@ -201,6 +201,10 @@ _pv_account() {
       --comment "severance enclave $EN_NAME" "$EN_ACCOUNT" || return 1
     echo "severance: created account $EN_ACCOUNT"
     [ -n "${SEVERANCE_DRYRUN:-}" ] && return 0
+    # The record was read before the account existed, so its uid and every
+    # path derived from it (the display and pulse sockets) are `-`; read it
+    # again, or the environment names /run/user/-/.
+    en_load "$EN_NAME" || return 1
   fi
   _pv_ent=$(getent passwd "$EN_ACCOUNT")
   _pv_u=$(echo "$_pv_ent" | cut -d: -f3)
