@@ -132,6 +132,7 @@ severance-notify-owner@.service:owner
 severance-notify-enclave@.service:enclave
 severance-tray@.service:enclave
 severance-runtime@.service:enclave"
+_PV_CHANGED=   # templates installed this run (their instances restart)
 # Device groups every enclave account joins: the GPU render node and the
 # cameras. Decided 2026-11-01: by group, always. Cameras carry the uaccess
 # tag, which ACLs them only to the owner of the seat's active session, and
@@ -791,11 +792,24 @@ _pv_check_docker() {
 # enclave. Each one's ExecCondition lets only the right session run it: the
 # owner's (display, the owner's end of the relay) or the enclave's (its end
 # of the relay). Started at once where that session is already running.
+#
+# THE CODE IS PART OF THE RENDER: the last line is the hash of the program
+# the unit runs, so a payload whose code changed is a unit file that
+# changed, and a changed unit is RESTARTED in a running session, not merely
+# started (a start does nothing to a running unit, so new code otherwise
+# waited for a reboot or a log out; measured: relays running day-old code
+# after a sweep). `enclave check` sees the same hash, so it names a unit
+# whose running code is older than the payload's.
 _pv_render_unit() {   # <template>
   _pv_root=${SEVERANCE_SELF%/bin/*}
   sed -e "s#@LIBEXEC@#$_pv_root/libexec#" \
       -e "s#@SHARE_ROOT@#$SEV_SHARE_ROOT#" \
-      "$SEVERANCE_SHARE/units/$1"
+      "$SEVERANCE_SHARE/units/$1" || return 1
+  _pv_prog=$(sed -n 's#^ExecStart=@LIBEXEC@/\([^ ]*\).*#\1#p' \
+    "$SEVERANCE_SHARE/units/$1")
+  [ -n "$_pv_prog" ] || return 0
+  _pv_sum=$(sha256sum < "$_pv_root/libexec/$_pv_prog") || return 1
+  echo "# code: libexec/$_pv_prog sha256 ${_pv_sum%% *}"
 }
 _pv_render_display() { _pv_render_unit "$_PV_DISPLAY"; }
 
@@ -809,23 +823,28 @@ _pv_user_unit() {   # <template> owner|enclave
   _pv_dst=$SYSTEMD_USER_UNIT_DIR/$1
   _pv_t=$(mktemp) || return 1
   _pv_render_unit "$1" > "$_pv_t" || { rm -f "$_pv_t"; return 1; }
+  _pv_act=start
   if ! cmp -s "$_pv_t" "$_pv_dst"; then
     _pv_do install -m 0644 -o root -g root "$_pv_t" "$_pv_dst" || {
       rm -f "$_pv_t"; return 1; }
     echo "severance: installed $_pv_dst"
+    _PV_CHANGED="$_PV_CHANGED $1"
   fi
   rm -f "$_pv_t"
+  # One template serves every enclave, so a change installed for the first
+  # one this run restarts the rest too.
+  case " $_PV_CHANGED " in *" $1 "*) _pv_act=restart ;; esac
   _pv_inst=${1%@.service}@$EN_NAME.service
   if ! systemctl --global is-enabled --quiet "$_pv_inst" 2>/dev/null; then
     _pv_do systemctl --global enable "$_pv_inst" || return 1
     echo "severance: $_pv_inst enabled"
   fi
-  _pv_in_session "$2" start "$_pv_inst"
+  _pv_in_session "$2" "$_pv_act" "$_pv_inst"
 }
 
 # Named explicitly rather than built from a string, so every call site is
 # one a reader (and the suite's dead-code check) can see.
-_pv_in_session() {   # owner|enclave start|stop <unit>
+_pv_in_session() {   # owner|enclave start|restart|stop <unit>
   case $1 in
     owner)   _pv_owner_session "$2" "$3" ;;
     enclave) _pv_enclave_session "$2" "$3" ;;
@@ -835,7 +854,7 @@ _pv_in_session() {   # owner|enclave start|stop <unit>
 # Act on a user unit in a RUNNING session, as that session's user; nothing
 # to do when there is none (the unit starts with the next one). The owner's
 # needs a graphical session; the enclave's lingering manager is enough.
-_pv_session() {   # <user> <uid> <need graphical 0|1> start|stop <unit>
+_pv_session() {   # <user> <uid> <need graphical 0|1> start|restart|stop <unit>
   systemctl is-active --quiet "user@$2.service" 2>/dev/null || return 0
   _pv_se="XDG_RUNTIME_DIR=/run/user/$2"
   if [ "$3" = 1 ]; then
@@ -847,12 +866,12 @@ _pv_session() {   # <user> <uid> <need graphical 0|1> start|stop <unit>
   _pv_do runuser -u "$1" -- env "$_pv_se" systemctl --user "$4" "$5" ||
     echo "severance: WARN could not $4 $5 in $1's session" >&2
 }
-_pv_owner_session() {   # start|stop <unit>
+_pv_owner_session() {   # start|restart|stop <unit>
   _pv_ou=$(getent passwd "$EN_OWNER" | cut -d: -f3)
   [ -n "$_pv_ou" ] || return 0
   _pv_session "$EN_OWNER" "$_pv_ou" 1 "$1" "$2"
 }
-_pv_enclave_session() {   # start|stop <unit>
+_pv_enclave_session() {   # start|restart|stop <unit>
   _pv_eu=$(getent passwd "$EN_ACCOUNT" | cut -d: -f3)
   [ -n "$_pv_eu" ] || return 0
   _pv_session "$EN_ACCOUNT" "$_pv_eu" 0 "$1" "$2"

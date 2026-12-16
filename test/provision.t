@@ -355,6 +355,32 @@ ln -sfn /elsewhere "$RU/990/wayland-0"
 case $(linkck) in *"[FAIL]"*"'/elsewhere'"*) ;;
   *) fail "a wrong display link was not named: $(linkck)" ;; esac
 
+# THE CODE IS PART OF THE RENDER: its last line is the hash of the program
+# the unit runs, so new code is a changed unit.
+_sum=$(sha256sum < "$HERE/libexec/severance-tray"); _sum=${_sum%% *}
+_r=$(UNIT_ARG=severance-tray@.service render acme _pv_test_render)
+[ "$(printf '%s\n' "$_r" | tail -1)" = \
+  "# code: libexec/severance-tray sha256 $_sum" ] ||
+  fail "the tray unit's render does not end with its code's hash: $_r"
+# A CURRENT unit is only started in the running session (a no-op when it
+# runs); a CHANGED one is restarted, so new code runs now, not at a reboot.
+for _u in severance-notify-enclave severance-tray; do
+  UNIT_ARG=$_u@.service render acme _pv_test_render \
+    > "$T/userunits/$_u@.service"
+done
+echo '# stale' >> "$T/userunits/severance-tray@.service"
+out=$(prov acme) || fail "provision with placed units failed: $out"
+_ss="dry-run: runuser -u alice-acme -- env XDG_RUNTIME_DIR=/run/user/990 \
+systemctl --user"
+want "$_ss start severance-notify-enclave@acme.service" \
+  "a current unit was not started"
+want "$_ss restart severance-tray@acme.service" \
+  "a unit whose file changed was not restarted"
+printf '%s\n' "$out" | grep -q "restart severance-notify-enclave@acme" &&
+  fail "a current unit was restarted: $out"
+for _u in severance-notify-enclave severance-tray; do
+  rm -f "$T/userunits/$_u@.service"; done
+
 # The portal ROUTING is the integrator's file; check asserts only that every
 # portals config the enclave has sends ScreenCast to wlr, since which one
 # the frontend reads depends on XDG_CURRENT_DESKTOP.
