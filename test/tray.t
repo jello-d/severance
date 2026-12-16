@@ -22,14 +22,29 @@ PIDS=
 # Every background process is started with `&` on the command itself, so
 # $! is that process; all are killed by pid. The scratch dir is BAKED into
 # the trap when it is armed, never expanded at fire time.
+# A relay that fails to clean up leaves a tray-bus daemon nobody started
+# here, so the trap also stops any whose config lived under $T.
+orphans() {   # <run dir>: tray-bus daemons whose config lived there
+  for _p in $(pgrep -x dbus-daemon || :); do
+    tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null | grep -qF "$1/" &&
+      printf '%s ' "$_p"
+  done
+  :
+}
 _C="'$T'"
 # shellcheck disable=SC2064
-trap 'kill $PIDS 2>/dev/null || :; rm -rf '"$_C" EXIT INT TERM
+trap 'kill $PIDS $(orphans '"$_C"') 2>/dev/null || :; rm -rf '"$_C" \
+  EXIT INT TERM
 
 EB=unix:path=$T/encbus
 SOCK=$T/share/acme/enclave/tray-bus
 mkdir -p "$T/share/acme/enclave" "$T/run"
 chmod 0700 "$T/run"
+ended() {   # <pid> <what>: wait, bounded, for a child to exit; sets rc
+  waitfor '[ ! -e /proc/'"$1"' ] ||
+    [ "$(cut -d" " -f3 /proc/'"$1"'/stat 2>/dev/null)" = Z ]' "$2"
+  rc=0; wait "$1" || rc=$?
+}
 waitfor() {   # <test> <what>
   _i=0
   until eval "$1"; do
@@ -231,4 +246,64 @@ waitfor 'grep -q "dropped" "$T/relay.log"' "the relay to drop the item"
 kill "$RP"
 waitfor '[ ! -e "$SOCK" ]' "the tray bus socket to go"
 
-pass "unique-name item relayed, clicked, menu, signal; others refused"
+# --- a relay that must stop takes its bus with it, and says why --------------
+# Each end below once killed the relay from inside a GLib callback, which
+# skipped its cleanup and orphaned the tray bus's dbus-daemon; and a closed
+# enclave bus was reported as another tray owning the watcher.
+relay() {   # <enclave> <run dir> <log>
+  mkdir -p "$T/share/$1/enclave" "$2"; chmod 0700 "$2"
+  XDG_RUNTIME_DIR=$2 SEVERANCE_SHARE_ROOT=$T/share \
+    SEVERANCE_TRAY_UPSTREAM=unix:path=$T/encbus2 "$R" "$1" > "$3" 2>&1 &
+}
+dbus-daemon --session --nofork --address="unix:path=$T/encbus2" \
+  > /dev/null 2>&1 &
+EB2P=$!
+PIDS="$PIDS $EB2P"
+waitfor '[ -S "$T/encbus2" ]' "the second enclave bus"
+relay acme "$T/runA" "$T/a.log"
+AP2=$!
+PIDS="$PIDS $AP2"
+waitfor 'grep -q "^ready:" "$T/a.log"' "relay A"
+# A second relay on the same enclave bus: the watcher is taken, said so.
+relay beta "$T/runB" "$T/b.log"
+BP=$!
+PIDS="$PIDS $BP"
+ended "$BP" "a second relay to exit"
+[ "$rc" = 1 ] || fail "a second relay: rc=$rc, want 1 ($(cat "$T/b.log"))"
+grep -q "another tray runs inside the enclave" "$T/b.log" ||
+  fail "a second relay did not say why: $(cat "$T/b.log")"
+[ -e "$T/share/beta/enclave/tray-bus" ] &&
+  fail "a refused relay left its tray bus socket"
+[ -z "$(orphans "$T/runB")" ] ||
+  fail "a refused relay orphaned its dbus-daemon: $(orphans "$T/runB")"
+# The enclave's bus goes away: said as that, and everything goes with it.
+kill "$EB2P"
+ended "$AP2" "relay A to exit after its bus closed"
+[ "$rc" = 1 ] || fail "relay after its bus closed: rc=$rc ($(cat "$T/a.log"))"
+grep -q "the enclave's bus closed" "$T/a.log" ||
+  fail "a closed enclave bus was misreported: $(cat "$T/a.log")"
+grep -q "another tray" "$T/a.log" &&
+  fail "a closed enclave bus read as another tray: $(cat "$T/a.log")"
+[ -e "$SOCK" ] && fail "a relay whose bus closed left its socket"
+[ -z "$(orphans "$T/runA")" ] ||
+  fail "a relay whose bus closed orphaned its dbus-daemon"
+
+# The relay's OWN tray bus dies: said as that, and the relay ends.
+dbus-daemon --session --nofork --address="unix:path=$T/encbus2" \
+  > /dev/null 2>&1 &
+PIDS="$PIDS $!"
+waitfor '[ -S "$T/encbus2" ]' "the enclave bus, again"
+relay acme "$T/runC" "$T/c.log"
+CP=$!
+PIDS="$PIDS $CP"
+waitfor 'grep -q "^ready:" "$T/c.log"' "relay C"
+_tb=$(orphans "$T/runC")
+[ -n "$_tb" ] || fail "relay C's tray bus daemon was not found"
+kill $_tb
+ended "$CP" "relay C to exit after its tray bus died"
+[ "$rc" = 1 ] || fail "relay after its tray bus died: rc=$rc"
+grep -q "the tray bus closed" "$T/c.log" ||
+  fail "a dead tray bus was misreported: $(cat "$T/c.log")"
+[ -e "$SOCK" ] && fail "a relay whose tray bus died left its socket"
+
+pass "item relayed, clicked, menu, signal; others refused; ends clean"

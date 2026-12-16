@@ -265,11 +265,22 @@ class Item:
 
 # --- the relay: watcher on the enclave's bus, items on the tray bus -------
 class Relay:
-    def __init__(self, enclave_address, tray_address):
+    # `fatal(msg)` ends the relay from inside a callback. NEVER die() there:
+    # PyGObject ends the process on a SystemExit raised in a callback, so
+    # main's cleanup would not run and the tray bus's dbus-daemon would be
+    # orphaned (measured). fatal records why and stops the loop instead.
+    def __init__(self, enclave_address, tray_address, fatal):
         self.tray_address = tray_address
+        self.fatal = fatal
         self.enclave = (bus_at(enclave_address) if enclave_address else
                         Gio.bus_get_sync(Gio.BusType.SESSION, None))
         self.ctl = bus_at(tray_address)
+        # A closed bus is an ordinary end, said as such, not a raised
+        # SIGTERM (the session bus's default) nor a "name lost".
+        for conn, what in ((self.enclave, "the enclave's bus"),
+                           (self.ctl, "the tray bus")):
+            conn.set_exit_on_close(False)
+            conn.connect("closed", self._closed, what)
         self.items = {}            # (dest, path) -> Item, None while set up
         self.watched = {}          # connection -> its closing subscription
         self.serial = 0
@@ -285,9 +296,17 @@ class Relay:
             self.ctl, WATCHER, Gio.BusNameWatcherFlags.NONE,
             self._host_up, self._host_down)
 
+    def _closed(self, conn, remote, error, what):
+        self.fatal("%s closed" % what)
+
     def _lost(self, conn, name):
-        die("could not own %s on the enclave's bus (another tray runs "
-            "inside the enclave)" % WATCHER)
+        # A closed connection loses every name it owned, so this fires on
+        # a bus that went away too; only an OPEN one means another owner.
+        if conn is None or conn.is_closed():
+            self.fatal("the enclave's bus closed")
+        else:
+            self.fatal("could not own %s on the enclave's bus (another "
+                       "tray runs inside the enclave)" % WATCHER)
 
     def _host_up(self, conn, name, owner):
         self.host = True
@@ -440,14 +459,21 @@ def main(argv):
     sock = os.path.join(sdir, "tray-bus")
     proc = start_bus(sock, account, owner)
     loop = GLib.MainLoop()
+    why = []
 
     def stop():
         loop.quit()
         return False
+
+    def fatal(msg):
+        if not why:
+            why.append(msg)
+        loop.quit()
     for sig in (signal.SIGTERM, signal.SIGINT):
         GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, stop)
     try:
-        Relay(os.environ.get("SEVERANCE_TRAY_UPSTREAM"), "unix:path=" + sock)
+        Relay(os.environ.get("SEVERANCE_TRAY_UPSTREAM"), "unix:path=" + sock,
+              fatal)
         print("ready: tray relay for %s on %s" % (argv[1], sock), flush=True)
         loop.run()
     finally:
@@ -460,6 +486,8 @@ def main(argv):
             os.unlink(sock)
         except FileNotFoundError:
             pass
+    if why:
+        die(why[0])
 
 
 if __name__ == "__main__":
