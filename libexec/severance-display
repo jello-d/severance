@@ -1,16 +1,38 @@
 #!/usr/bin/python3 -I
-"""severance-display <enclave>: open the enclave's RESTRICTED display socket.
+"""severance-display: an enclave's RESTRICTED display socket.
 
-Runs as the enclave's OWNER, in the owner's graphical session
-(docs/enclave-user.md). It binds <share>/<enclave>/wayland-0 and registers
-it with the compositor through wp_security_context_manager_v1, the way a
-sandbox engine (Flatpak) does: every client that connects to that socket
+The socket is BOUND BY THE ENCLAVE, in its own runtime dir, and REGISTERED
+BY THE OWNER with the compositor through wp_security_context_manager_v1,
+the way a sandbox engine (Flatpak) does: every client that connects to it
 is in the enclave's security context, so the compositor offers it only its
-allowlist, marks its windows, and lets it see and capture only its own.
+allowlist, marks its windows, and lets it see and capture only its own
+(docs/enclave-user.md). The enclave binds it so the socket is the
+enclave's own, at $XDG_RUNTIME_DIR/wayland-0, which is exactly what a
+confined app's AppArmor policy expects of a display socket; the owner
+cannot reach that path at all.
 
-The context lives exactly as long as this process: the compositor is
-handed the read end of a pipe whose write end only this process holds.
-Exits non-zero, removing the socket, when the compositor goes away.
+  severance-display serve <enclave>
+      As the enclave account, in its user manager. Listens on
+      <share>/<enclave>/enclave/display for the OWNER only (peer uid) and
+      answers two requests:
+        lease   bind $XDG_RUNTIME_DIR/wayland-0 and hand over its listening
+                fd. The socket lives while that connection is held, and is
+                removed when it drops, so with no compositor behind it the
+                enclave's apps fail at once rather than hang.
+        client  while a lease is held, hand over one CONNECTED client fd on
+                that socket (what `severance enclave display-client` runs).
+  severance-display <enclave>
+      As the owner, in the owner's graphical session. Takes the lease,
+      checks the fd is a listening unix stream socket from the enclave's
+      uid, and registers it. Exits non-zero when the compositor or the
+      lease goes away; systemd restarts it.
+  severance-display client <enclave> <cmd> [arg...]
+      As the owner: run <cmd> with WAYLAND_SOCKET set to a client
+      connection on the enclave's socket, so a probe (wayland-info) sees
+      exactly what the enclave's apps are offered.
+
+The context lives exactly as long as the owner's process: the compositor is
+handed the read end of a pipe whose write end only that process holds.
 
 Standard library only, speaking the Wayland wire protocol directly, so the
 package gains no build step and no dependency for one request.
@@ -19,6 +41,7 @@ package gains no build step and no dependency for one request.
 import array
 import os
 import re
+import select
 import signal
 import socket
 import stat
@@ -30,8 +53,13 @@ MANAGER = "wp_security_context_manager_v1"
 DISPLAY_ID = 1
 
 
-def die(msg, code=1):
+def say(msg):
     sys.stderr.write("severance-display: %s\n" % msg)
+    sys.stderr.flush()
+
+
+def die(msg, code=1):
+    say(msg)
     sys.exit(code)
 
 
@@ -145,39 +173,244 @@ def find_manager(wire, registry):
     return found["name"]
 
 
-def listen_on(path):
-    """Bind the enclave's socket. A stale SOCKET there is replaced; any
-    other kind of file is refused, never removed."""
+def unlink_socket(path, what):
+    """Remove a stale socket (or a symlink, the old runtime link) at path;
+    refuse any other kind of file, never removing it."""
     try:
         st = os.lstat(path)
-        if not stat.S_ISSOCK(st.st_mode):
-            die("%s exists and is not a socket; not touching it" % path)
+    except FileNotFoundError:
+        return
+    if not (stat.S_ISSOCK(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        die("%s (%s) exists and is not a socket; not touching it"
+            % (path, what))
+    os.unlink(path)
+
+
+def quiet_unlink(path):
+    try:
         os.unlink(path)
     except FileNotFoundError:
         pass
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.bind(path)
-    # The share dir (<owner>:<account> 0710) is the gate, so the socket
-    # itself is open: the enclave can reach it by name and nothing else can
-    # reach the directory.
-    os.chmod(path, 0o666)
-    s.listen(16)
-    return s
 
 
-def main(argv):
-    if len(argv) != 2:
-        die("usage: severance-display <enclave>", 2)
-    enclave = argv[1]
+def send_fd(conn, word, fd):
+    conn.sendmsg([word], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                           array.array("i", [fd]))])
+
+
+def recv_fd(conn):
+    """(reply word, fd or None). Any surplus fds are closed."""
+    fds = array.array("i")
+    msg, anc, _, _ = conn.recvmsg(64, socket.CMSG_SPACE(4 * fds.itemsize))
+    for level, kind, data in anc:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            fds.frombytes(data[:len(data) - len(data) % fds.itemsize])
+    got = list(fds)
+    for extra in got[1:]:
+        os.close(extra)
+    return msg, (got[0] if got else None)
+
+
+def peer_uid(conn):
+    creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                            struct.calcsize("3i"))
+    return struct.unpack("3i", creds)[1]
+
+
+def share_of(enclave):
     if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", enclave):
         die("'%s' is not an enclave name (a DNS label)" % enclave, 2)
     root = os.environ.get("SEVERANCE_SHARE_ROOT", "/run/severance")
-    share = os.path.join(root, enclave)
+    return os.path.join(root, enclave)
+
+
+# --- the enclave's end --------------------------------------------------------
+class Server:
+    def __init__(self, enclave):
+        share = share_of(enclave)
+        hdir = os.path.join(share, "enclave")
+        try:
+            self.owner = os.stat(share).st_uid
+            mine = os.stat(hdir).st_uid
+        except OSError as e:
+            die("%s: %s (is the enclave provisioned?)" % (hdir, e.strerror))
+        if mine != os.getuid():
+            die("%s is not this account's (is this enclave %s's account?)"
+                % (hdir, enclave))
+        rt = os.environ.get("XDG_RUNTIME_DIR")
+        if not rt or os.stat(rt).st_uid != os.getuid():
+            die("XDG_RUNTIME_DIR is unset or not this account's")
+        self.path = os.path.join(rt, "wayland-0")
+        self.handoff = os.path.join(hdir, "display")
+        self.lease = None
+        # The old runtime link, or a socket a killed instance left, goes
+        # now: an app must fail at once until a lease is held.
+        unlink_socket(self.path, "the display socket")
+        unlink_socket(self.handoff, "the display handoff")
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(self.handoff)
+        # The enclave/ dir is the enclave's, setgid to the owner's group, so
+        # the group bits are the owner's reach; the peer uid is checked too.
+        os.chmod(self.handoff, 0o660)
+        self.sock.listen(4)
+
+    def cleanup(self):
+        quiet_unlink(self.path)
+        quiet_unlink(self.handoff)
+
+    def run(self):
+        while True:
+            watch = [self.sock] + ([self.lease] if self.lease else [])
+            ready, _, _ = select.select(watch, [], [])
+            if self.lease in ready:
+                self._drop()
+            if self.sock in ready:
+                self._accept()
+
+    def _drop(self):
+        # Anything from the lease holder, or its end closing, ends it.
+        self.lease.close()
+        self.lease = None
+        quiet_unlink(self.path)
+        say("lease ended; %s removed" % self.path)
+
+    def _accept(self):
+        conn, _ = self.sock.accept()
+        conn.settimeout(5)
+        try:
+            if peer_uid(conn) != self.owner:
+                conn.close()
+                return
+            word = conn.recv(16)
+            if word == b"lease\n":
+                self._grant(conn)
+                return
+            if word == b"client\n":
+                self._client(conn)
+        except OSError as e:
+            say("a request failed: %s" % e)
+        conn.close()
+
+    def _grant(self, conn):
+        if self.lease is not None:
+            conn.sendall(b"busy\n")
+            conn.close()
+            return
+        unlink_socket(self.path, "the display socket")
+        lsock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        lsock.bind(self.path)
+        os.chmod(self.path, 0o600)
+        lsock.listen(16)
+        try:
+            send_fd(conn, b"ok\n", lsock.fileno())
+        except OSError:
+            quiet_unlink(self.path)
+            conn.close()
+            raise
+        finally:
+            lsock.close()   # the compositor holds its own copy now
+        conn.settimeout(None)
+        self.lease = conn
+        say("lease granted; %s open" % self.path)
+
+    def _client(self, conn):
+        if self.lease is None:
+            conn.sendall(b"nolease\n")
+            return
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            c.connect(self.path)
+            send_fd(conn, b"ok\n", c.fileno())
+        finally:
+            c.close()
+
+
+def serve(enclave):
+    server = Server(enclave)
+
+    def stop(signum, frame):
+        server.cleanup()
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    print("ready: display handoff for %s on %s" % (enclave, server.handoff),
+          flush=True)
+    try:
+        server.run()
+    finally:
+        server.cleanup()
+
+
+# --- the owner's end ----------------------------------------------------------
+def ask(share, word):
+    """Connect to the enclave's handoff and ask; (conn, reply, fd). Raises
+    OSError when the enclave's end is not listening."""
+    hdir = os.path.join(share, "enclave")
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    conn.connect(os.path.join(hdir, "display"))
+    want = os.stat(hdir).st_uid
+    got = peer_uid(conn)
+    if got != want:
+        die("the display handoff is served by uid %d, not the enclave's "
+            "(%d); refusing it" % (got, want))
+    conn.sendall(word)
+    reply, fd = recv_fd(conn)
+    return conn, reply, fd
+
+
+def listening_stream(fd):
+    """Is fd a LISTENING unix stream socket? Only that is ever handed to
+    the compositor, whatever the other side sent."""
+    if not stat.S_ISSOCK(os.fstat(fd).st_mode):
+        return False
+    s = socket.socket(fileno=os.dup(fd))
+    try:
+        return (s.family == socket.AF_UNIX and s.type == socket.SOCK_STREAM
+                and s.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+    finally:
+        s.close()
+
+
+def take_lease(share, wire, enclave):
+    """The listening fd, waiting (without a restart loop) for the enclave's
+    end; leaving if the compositor goes meanwhile."""
+    said = False
+    while True:
+        try:
+            conn, reply, fd = ask(share, b"lease\n")
+            break
+        except (FileNotFoundError, ConnectionRefusedError):
+            if not said:
+                say("waiting for enclave %s's display service" % enclave)
+                said = True
+            # An event meanwhile (a global announced) is kept for the next
+            # roundtrip to parse; only the compositor's EOF ends the wait.
+            ready, _, _ = select.select([wire.sock], [], [], 2)
+            if ready:
+                chunk = wire.sock.recv(65536)
+                if not chunk:
+                    die("the compositor went away")
+                wire.buf += chunk
+    if reply != b"ok\n" or fd is None:
+        if fd is not None:
+            os.close(fd)
+        die("the enclave's display service refused the lease (%s)"
+            % reply.decode(errors="replace").strip())
+    if not listening_stream(fd):
+        os.close(fd)
+        die("the enclave handed over something that is not a listening "
+            "unix stream socket; refusing it")
+    return conn, fd
+
+
+def own(enclave):
+    share = share_of(enclave)
     if not os.path.isdir(share) or not os.access(share, os.W_OK):
         die("%s is missing or not writable by this user (is %s this "
             "enclave's owner, and is it provisioned?)"
             % (share, os.environ.get("USER", "this user")))
-    path = os.path.join(share, "wayland-0")
+    signal.signal(signal.SIGTERM, lambda n, f: sys.exit(0))
+    signal.signal(signal.SIGINT, lambda n, f: sys.exit(0))
 
     wire = Wire(connect_display())
     registry = wire.new_id()
@@ -187,47 +420,65 @@ def main(argv):
     wire.send(message(registry, 0, struct.pack("<I", gname)
                       + wl_string(MANAGER) + struct.pack("<II", 1, manager)))
 
-    # A stop (systemd sends SIGTERM) removes the socket: once this process
-    # is gone the compositor has stopped listening on it, so a file left
-    # behind would only be a dead end for the enclave's next client.
-    def stop(signum, frame):
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
-        sys.exit(0)
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
-
-    lsock = listen_on(path)
+    lease, lfd = take_lease(share, wire, enclave)
     close_r, close_w = os.pipe()
     ctx = wire.new_id()
     wire.send(message(manager, 1, struct.pack("<I", ctx)),
-              fds=(lsock.fileno(), close_r))
+              fds=(lfd, close_r))
     wire.send(message(ctx, 1, wl_string(ENGINE)))
     wire.send(message(ctx, 2, wl_string(enclave)))
     wire.send(message(ctx, 3, wl_string(enclave)))
     wire.send(message(ctx, 4))
-    try:
-        wire.roundtrip(lambda *a: None)
-    except SystemExit:
-        os.unlink(path)
-        raise
-    lsock.close()
+    wire.roundtrip(lambda *a: None)
+    os.close(lfd)
     os.close(close_r)
-    print("ready: %s (security context %s/%s)" % (path, ENGINE, enclave),
-          flush=True)
+    print("ready: enclave %s's display (security context %s/%s)"
+          % (enclave, ENGINE, enclave), flush=True)
 
-    # Hold close_w for as long as the context should exist; leave when the
-    # compositor does.
-    while wire.event() is not None:
-        pass
+    # Hold close_w and the lease for as long as the context should exist;
+    # leave when either side goes. Events are not needed, only the EOF.
+    while True:
+        ready, _, _ = select.select([wire.sock, lease], [], [])
+        if lease in ready:
+            die("enclave %s's display service went away" % enclave)
+        if not wire.sock.recv(65536):
+            die("the compositor went away; the enclave's display is closed")
+
+
+def client(enclave, cmd):
+    share = share_of(enclave)
     try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
-    os.close(close_w)
-    die("the compositor went away; the enclave's display is closed")
+        conn, reply, fd = ask(share, b"client\n")
+    except (FileNotFoundError, ConnectionRefusedError):
+        die("enclave %s's display service is not running" % enclave)
+    except PermissionError:
+        die("cannot reach enclave %s's display service (is this its "
+            "owner?)" % enclave)
+    conn.close()
+    if reply == b"nolease\n":
+        die("enclave %s's display is not open (no owner session holds it)"
+            % enclave)
+    if reply != b"ok\n" or fd is None:
+        die("enclave %s's display service answered %r" % (enclave, reply))
+    os.set_inheritable(fd, True)
+    env = dict(os.environ, WAYLAND_SOCKET=str(fd))
+    env.pop("WAYLAND_DISPLAY", None)
+    try:
+        os.execvpe(cmd[0], cmd, env)
+    except OSError as e:
+        die("cannot run %s: %s" % (cmd[0], e.strerror), 127)
+
+
+def main(argv):
+    if len(argv) == 2:
+        own(argv[1])
+    elif len(argv) == 3 and argv[1] == "serve":
+        serve(argv[2])
+    elif len(argv) >= 4 and argv[1] == "client":
+        client(argv[2], argv[3:])
+    else:
+        die("usage: severance-display <enclave> | serve <enclave> | "
+            "client <enclave> <cmd> [arg...]", 2)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,10 @@ usage: severance <command> [args]
   enclave provision [name..] make declared enclaves real: account, subids,
                              linger, share dir, environment (as root)
   enclave check [name..]     audit them; non-zero on drift
+  enclave display-client <name> <cmd> [arg..]
+                             as the owner: run <cmd> as a client of the
+                             enclave's display (WAYLAND_SOCKET), so a probe
+                             sees exactly what its apps are offered
   forget <enclave> [--purge] retire an enclave (as root): the account goes,
                              its home is KEPT root-owned as .retired-<stamp>;
                              --purge deletes the home and the record
@@ -57,10 +61,15 @@ spelling fails loud rather than being quietly aliased:
                              no such process, or an unreadable record)
   enclaves                   one line per enclave, TAB-separated: name,
                              account, uid (- until created), home, share
-                             dir, then the sockets: display, audio, video,
-                             tray. exit 0 = the list is COMPLETE; exit 1 = a
-                             record could not be read (named on stderr), and
-                             the list must not be treated as complete
+                             dir, then the sockets: display (in the
+                             enclave's runtime dir, - until the account
+                             exists), audio, video, tray. exit 0 = the list
+                             is COMPLETE; exit 1 = a record could not be
+                             read (named on stderr), and the list must not
+                             be treated as complete
+  enclave display-client <name> <cmd> [arg..]
+                             runs <cmd> in place, WAYLAND_SOCKET set; exit
+                             1 = the display is not open or not reachable
 There is deliberately nothing else.
 EOF
   exit 2

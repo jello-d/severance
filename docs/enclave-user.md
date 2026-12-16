@@ -105,12 +105,14 @@ socket by its well-known name, the audio graph's manager socket included.
 Instead each enclave gets its own directory of narrowed sockets:
 
     /run/severance/<enclave>/          <login-user>:<account> 0710
-        wayland-0     a security-context display socket (restricted)
         pulse         an audio socket for this enclave only
         pipewire-0    a PipeWire socket for this enclave only (video)
         relay         the notification relay's login-user end
         enclave/                       <account>:<login-user's group> 2710
             tray-bus  the enclave's filtered tray bus (served BY the enclave)
+            display   the display handoff (served BY the enclave)
+
+The display socket itself is NOT here: it is the enclave's own, below.
 
 0710 with the ACCOUNT's own group lets the enclave traverse to a socket it
 names and nothing else in. Created by tmpfiles lines at boot (root). Every
@@ -119,14 +121,29 @@ the enclave only connects; `enclave/` is the one place the ENCLAVE serves
 the login user, so it is the account's, setgid to the login user's primary
 group, and its sockets are made 0770 so only that group connects.
 
-- DISPLAY: a small helper in the login user's session binds `wayland-0` and
-  registers it through `wp_security_context_manager_v1`, as Flatpak does
-  (the enclave reaches it as WAYLAND_DISPLAY=wayland-0, relative: the user
-  unit severance-runtime@<enclave> links the account's own
-  `$XDG_RUNTIME_DIR/wayland-0` to this socket, because some tools join the
-  two themselves and get an absolute value wrong; the published path stays
-  absolute)
-  (sandbox engine `severance`, app id and instance id = the enclave). The
+- DISPLAY: the ENCLAVE binds its display socket, `wayland-0` in its OWN
+  runtime dir (0700, so nothing else reaches it), and the login user's
+  session registers it through `wp_security_context_manager_v1`, as Flatpak
+  does (sandbox engine `severance`, app id and instance id = the enclave).
+  The socket is owned by the account and sits where every desktop app
+  looks for one, so an AppArmor-confined app's stock policy ("owner
+  @{run}/user/*/wayland-[0-9]*") admits it with no policy of ours; a
+  socket the login user bound, reached through a link, was refused.
+  THE HANDOFF: the enclave's end (severance-display-enclave@<enclave>, in
+  its lingering manager) listens on `enclave/display` for the login user's
+  uid only. The login user's end (severance-display@<enclave>) takes a
+  LEASE: the enclave binds the socket and hands over its listening fd,
+  which the login user's end checks is a listening unix stream socket from
+  the account's uid before the compositor ever sees it. The socket lives
+  while the lease connection is held; when it drops the enclave removes
+  it, so with no compositor behind it an app fails at once rather than
+  hangs. Either end going makes the other's lease drop: the login user's
+  end exits 1 and is restarted, the enclave's removes the socket and waits
+  for the next lease. The same handoff gives the login user a CONNECTED
+  client on the socket (`severance enclave display-client <enclave>
+  <cmd>`, WAYLAND_SOCKET), so a probe sees exactly what the enclave's apps
+  are offered without the login user ever reaching the path. The
+  enclave's WAYLAND_DISPLAY is `wayland-0`, relative (entry 21). The
   compositor then offers clients on it only an ALLOWLIST of protocols: no
   capture of the real screen, no clipboard reading, no synthetic input; window
   capture of the enclave's OWN windows, and a screen of its own that draws
@@ -134,11 +151,13 @@ group, and its sockets are made 0770 so only that group connects.
   enclave and nothing else. The allowlist is the
   compositor's job; this package only creates the socket. BUILT:
   libexec/severance-display (standard-library Python, the wire protocol
-  directly), run by the user-unit template severance-display@<enclave>,
+  directly; `serve` is the enclave's end), run by the user-unit templates
+  severance-display@<enclave> and severance-display-enclave@<enclave>,
   which provision renders for its own install, places root-owned and
-  enables globally; an ExecCondition lets only the owner run it. Proven
-  against a private headless wayfire: a client on the socket sees exactly
-  the allowlist. SCREEN SHARING: provision writes the wlroots portal's
+  enables globally; an ExecCondition lets only the right session run each.
+  Proven against a private headless wayfire: a client on the socket, by
+  path and by display-client, sees exactly the allowlist. SCREEN SHARING:
+  provision writes the wlroots portal's
   chooser config naming libexec/severance-share-chooser, an ORDINARY
   window (an enclave gets no overlays, so the usual pickers cannot run)
   that lists what the portal offers, screens first, then the enclave's own

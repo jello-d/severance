@@ -44,19 +44,22 @@ printf 'owner=alice\ngit_remote_glob=*acme*\n' > "$ED/acme"
 printf '# a comment\nowner=alice\ndocker=no\n' > "$ED/beta"
 out=$(sev enclaves) || fail "a clean registry exited non-zero: $out"
 # Fields 1 to 5 never move; the published sockets follow (display, audio,
-# video, tray), each an absolute path under the share dir.
-socks() {   # <share dir>: the four socket fields, tab-led
-  printf '\t%s/wayland-0\t%s/pulse\t%s/pipewire-0\t%s/enclave/tray-bus' \
-    "$1" "$1" "$1" "$1"
+# video, tray), each an absolute path: the display in the enclave's own
+# runtime dir (`-` while there is no account, breaking-changes 25), the rest
+# under the share dir.
+socks() {   # <display> <share dir>: the four socket fields, tab-led
+  printf '\t%s\t%s/pulse\t%s/pipewire-0\t%s/enclave/tray-bus' \
+    "$1" "$2" "$2" "$2"
 }
 want="acme${TAB}alice-acme${TAB}990${TAB}/home/alice-acme"
-want="$want${TAB}/run/severance/acme$(socks /run/severance/acme)"
+want="$want${TAB}/run/severance/acme$(socks /run/user/990/wayland-0 \
+  /run/severance/acme)"
 printf '%s\n' "$out" | grep -qxF "$want" ||
   fail "acme line wrong; got: $out"
 # beta's account does not exist yet, so its uid is '-', never empty: an empty
 # field would shift every later column for a consumer splitting on TAB.
 want="beta${TAB}alice-beta${TAB}-${TAB}/home/alice-beta"
-want="$want${TAB}/run/severance/beta$(socks /run/severance/beta)"
+want="$want${TAB}/run/severance/beta$(socks - /run/severance/beta)"
 printf '%s\n' "$out" | grep -qxF "$want" ||
   fail "an unprovisioned enclave's uid is not '-'; got: $out"
 n=$(printf '%s\n' "$out" | awk -F'\t' 'NF != 9' | wc -l)
@@ -72,20 +75,18 @@ for l in "WAYLAND_DISPLAY=wayland-0" "PULSE_SERVER=unix:$S/pulse" \
   printf '%s\n' "$envout" | grep -qxF "$l" ||
     fail "the environment and the list disagree: no '$l' in $envout"
 done
-# ...and the display is relative, resolved through the runtime unit's link,
-# whose target must be exactly column 6 of the list.
-tgt=$(sed -n 's|^ExecStart=/bin/ln -sfn \([^ ]*\) .*|\1|p' \
-  "$HERE/share/units/severance-runtime@.service" |
-  sed -e "s|@SHARE_ROOT@|/run/severance|" -e "s|%i|acme|")
-[ "$tgt" = "$S/wayland-0" ] ||
-  fail "the runtime link target '$tgt' is not column 6 ($S/wayland-0)"
+# ...and the display is relative, resolved in the runtime dir where the
+# enclave's end binds exactly that name, so column 6 is that dir joined to
+# WAYLAND_DISPLAY.
+grep -qF 'os.path.join(rt, "wayland-0")' "$HERE/libexec/severance-display" ||
+  fail "severance-display does not bind \$XDG_RUNTIME_DIR/wayland-0"
 
 # SEVERANCE_SHARE_ROOT moves the share dir, and the sockets in it with it.
 out=$(env SEVERANCE_SHARE_ROOT=/srv/sev sh -c '
   SEVERANCE_ENCLAVES_DIR="$1" PATH="$2:$PATH" sh "$3" enclaves' _ \
   "$ED" "$T/bin" "$SEV" | grep '^acme')
 case $out in
-  *"${TAB}/srv/sev/acme$(socks /srv/sev/acme)") ;;
+  *"${TAB}/srv/sev/acme$(socks /run/user/990/wayland-0 /srv/sev/acme)") ;;
   *) fail "SEVERANCE_SHARE_ROOT not honoured: $out" ;;
 esac
 

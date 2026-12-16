@@ -1,6 +1,8 @@
-# Managed by severance (docs/enclave-user.md). A USER unit: the enclave's
-# restricted display socket, opened in its OWNER's graphical session by
-# libexec/severance-display. The instance name is the enclave. Rendered by
+# Managed by severance (docs/enclave-user.md). A USER unit: the OWNER's end
+# of the enclave's restricted display, in the owner's graphical session
+# (libexec/severance-display). It takes the socket the enclave's
+# severance-display-enclave@ binds and registers it with the compositor in
+# the enclave's security context. The instance name is the enclave. Rendered by
 # `severance enclave provision` (it fills in where the shared install lives)
 # into /etc/systemd/user, root-owned, and enabled globally per enclave.
 #
@@ -10,8 +12,8 @@
 #
 # Exit 3 means "this compositor cannot do it" (no security-context plugin)
 # and exit 2 a usage or protocol error: neither is retried, so a missing
-# plugin is one clear failure rather than a restart loop. A compositor that
-# went away (exit 1) is retried.
+# plugin is one clear failure rather than a restart loop. A compositor or
+# an enclave end that went away (exit 1) is retried.
 [Unit]
 Description=severance: the restricted display socket for enclave %i
 PartOf=graphical-session.target

@@ -45,9 +45,12 @@ sev_enclave() {
     add)       _pv_add "$@" ;;
     provision) _pv_provision "$@" ;;
     check)     _pv_check "$@" ;;
+    display-client) _pv_display_client "$@" ;;
     *) echo "usage: severance enclave add <name> owner=<user> [key=val ...]" \
          >&2
        echo "       severance enclave provision|check [name ...]" >&2
+       echo "       severance enclave display-client <name> <cmd> [arg ...]" \
+         >&2
        return 2 ;;
   esac
 }
@@ -131,7 +134,10 @@ _PV_USER_UNITS="severance-display@.service:owner
 severance-notify-owner@.service:owner
 severance-notify-enclave@.service:enclave
 severance-tray@.service:enclave
-severance-runtime@.service:enclave"
+severance-display-enclave@.service:enclave"
+# RETIRED user units, same shape: provision stops, disables and removes them,
+# check fails while one remains, forget disables them too.
+_PV_RETIRED_USER_UNITS="severance-runtime@.service:enclave"
 _PV_CHANGED=   # templates installed this run (their instances restart)
 # Device groups every enclave account joins: the GPU render node and the
 # cameras. Decided 2026-11-01: by group, always. Cameras carry the uaccess
@@ -291,8 +297,8 @@ _pv_render_env() {
   echo "# provision. Change the enclave record, not this file."
   echo "SEVERANCE_ENCLAVE=$EN_NAME"
   # RELATIVE, resolved in the account's runtime dir, where the unit
-  # severance-runtime@ links `wayland-0` to $EN_SOCK_DISPLAY: some tools join
-  # the two themselves and get an absolute value wrong.
+  # severance-display-enclave@ binds `wayland-0` ($EN_SOCK_DISPLAY): some
+  # tools join the two themselves and get an absolute value wrong.
   echo "WAYLAND_DISPLAY=wayland-0"
   echo "PULSE_SERVER=unix:$EN_SOCK_AUDIO"
   echo "PIPEWIRE_REMOTE=$EN_SOCK_VIDEO"
@@ -400,7 +406,7 @@ _pv_check() {   # [name...]
     _pv_check_share
     _pv_check_docker
     _pv_check_user_units
-    _pv_check_runtime_link
+    _pv_check_display
     _pv_check_repos
   done
   return "$REPORT_RC"
@@ -619,7 +625,7 @@ _pv_forget() {   # <name> <purge 0|1>
   else
     echo "  account $EN_ACCOUNT already absent"
   fi
-  for _pv_uu in $_PV_USER_UNITS; do
+  for _pv_uu in $_PV_USER_UNITS $_PV_RETIRED_USER_UNITS; do
     _pv_inst=${_pv_uu%%@*}@$1.service
     _pv_in_session "${_pv_uu#*:}" stop "$_pv_inst"
     _pv_do systemctl --global disable "$_pv_inst" 2>/dev/null || :
@@ -712,8 +718,8 @@ _pv_account_gone() {
 _pv_unshare() {
   _pv_do rm -f "$TMPFILES_DIR/severance-$EN_NAME.conf"
   [ -d "$EN_SHARE" ] || return 0
-  _pv_do rm -f "$EN_SOCK_DISPLAY" "$EN_SOCK_AUDIO" "$EN_SHARE/relay" \
-    "$EN_SOCK_VIDEO" "$EN_SOCK_VIDEO.lock" "$EN_SOCK_TRAY"
+  _pv_do rm -f "$EN_SOCK_AUDIO" "$EN_SHARE/relay" "$EN_SOCK_VIDEO" \
+    "$EN_SOCK_VIDEO.lock" "$EN_SOCK_TRAY" "$EN_SHARE/enclave/display"
   if [ -d "$EN_SHARE/enclave" ]; then
     _pv_do rmdir "$EN_SHARE/enclave" ||
       echo "  $EN_SHARE/enclave not empty; left" >&2
@@ -817,6 +823,22 @@ _pv_user_units() {
   for _pv_uu in $_PV_USER_UNITS; do
     _pv_user_unit "${_pv_uu%%:*}" "${_pv_uu#*:}" || return 1
   done
+  for _pv_uu in $_PV_RETIRED_USER_UNITS; do
+    _pv_retire_unit "${_pv_uu%%:*}" "${_pv_uu#*:}" || return 1
+  done
+}
+
+# A retired template: its instance stopped and disabled, the file gone.
+_pv_retire_unit() {   # <template> owner|enclave
+  _pv_inst=${1%@.service}@$EN_NAME.service
+  if systemctl --global is-enabled --quiet "$_pv_inst" 2>/dev/null; then
+    _pv_in_session "$2" stop "$_pv_inst"
+    _pv_do systemctl --global disable "$_pv_inst" || return 1
+    echo "severance: $_pv_inst disabled (retired)"
+  fi
+  [ -e "$SYSTEMD_USER_UNIT_DIR/$1" ] || return 0
+  _pv_do rm -f "$SYSTEMD_USER_UNIT_DIR/$1" || return 1
+  echo "severance: removed $SYSTEMD_USER_UNIT_DIR/$1 (retired)"
 }
 
 _pv_user_unit() {   # <template> owner|enclave
@@ -877,24 +899,59 @@ _pv_enclave_session() {   # start|restart|stop <unit>
   _pv_session "$EN_ACCOUNT" "$_pv_eu" 0 "$1" "$2"
 }
 
-# The display link the runtime unit makes, read as root (the runtime dir is
-# the account's, 0700); otherwise said to be unverifiable.
-_pv_check_runtime_link() {
+# The display, as the enclave's end serves it: the handoff socket, the
+# enclave's own; and the display socket in its runtime dir, read as root (the
+# dir is the account's, 0700). The display socket exists only while the
+# owner's session holds a lease, so its absence is said, not failed; a
+# SYMLINK there is the retired runtime link, which the enclave's end
+# replaces when it starts.
+_pv_check_display() {
+  _pv_hs=$(stat -c '%F %u' "$EN_SHARE/enclave/display" 2>/dev/null) ||
+    _pv_hs=missing
+  if [ "$_pv_hs" = "socket $EN_UID" ]; then
+    _ok "display handoff served ($EN_SHARE/enclave/display)"
+  else
+    _bad "display handoff is '$_pv_hs', want the account's socket (is" \
+      "severance-display-enclave@$EN_NAME running?)"
+  fi
   if [ "$(id -u)" != 0 ]; then
-    _ok "display link unverifiable here (inside a 0700 runtime dir)"
+    _ok "display socket unverifiable here (inside a 0700 runtime dir)"
     return 0; fi
   [ "$EN_UID" != - ] || return 0
-  _pv_rl=$(readlink "${SEVERANCE_RUN_USER_ROOT:-/run/user}/$EN_UID/wayland-0" \
-    2>/dev/null) || _pv_rl=
-  if [ "$_pv_rl" = "$EN_SOCK_DISPLAY" ]; then
-    _ok "\$XDG_RUNTIME_DIR/wayland-0 -> $EN_SOCK_DISPLAY"
-  else
-    _bad "\$XDG_RUNTIME_DIR/wayland-0 is '${_pv_rl:-missing}', want" \
-      "$EN_SOCK_DISPLAY (is severance-runtime@$EN_NAME running?)"
-  fi
+  _pv_ds=$(stat -c '%F %u' "$EN_SOCK_DISPLAY" 2>/dev/null) || _pv_ds=
+  case $_pv_ds in
+    '') _ok "display socket closed (no owner session holds the lease)" ;;
+    "socket $EN_UID") _ok "display socket open, the account's own" \
+      "($EN_SOCK_DISPLAY)" ;;
+    *) _bad "$EN_SOCK_DISPLAY is '$_pv_ds', want the account's socket" \
+         "(a symbolic link is the retired runtime link: restart" \
+         "severance-display-enclave@$EN_NAME)" ;;
+  esac
+}
+
+# `severance enclave display-client <name> <cmd> [arg...]`, as the owner:
+# <cmd> runs with WAYLAND_SOCKET, a client connection on the enclave's own
+# display socket, so a probe sees what the enclave's apps are offered.
+_pv_display_client() {   # <name> <cmd> [arg...]
+  [ "$#" -ge 2 ] || {
+    echo "usage: severance enclave display-client <name> <cmd> [arg ...]" >&2
+    return 2; }
+  en_load "$1" || return 1
+  _pv_n=$1; shift
+  exec "${SEVERANCE_SELF%/bin/*}/libexec/severance-display" client \
+    "$_pv_n" "$@"
 }
 
 _pv_check_user_units() {
+  for _pv_uu in $_PV_RETIRED_USER_UNITS; do
+    _pv_tpl=${_pv_uu%%:*}
+    [ -e "$SYSTEMD_USER_UNIT_DIR/$_pv_tpl" ] &&
+      _bad "$_pv_tpl is retired but present in $SYSTEMD_USER_UNIT_DIR" \
+        "(re-run provision)"
+    _pv_inst=${_pv_tpl%@.service}@$EN_NAME.service
+    systemctl --global is-enabled --quiet "$_pv_inst" 2>/dev/null &&
+      _bad "$_pv_inst is retired but enabled (re-run provision)"
+  done
   for _pv_uu in $_PV_USER_UNITS; do
     _pv_tpl=${_pv_uu%%:*}
     if _pv_render_unit "$_pv_tpl" | cmp -s - "$SYSTEMD_USER_UNIT_DIR/$_pv_tpl"

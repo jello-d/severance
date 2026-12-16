@@ -135,6 +135,9 @@ case "$1 $2 $3" in
   "is-active --quiet user@990.service") exit 0 ;;
   "is-enabled --quiet severance-dockerd@alice-off.service") exit 0 ;;
 esac
+# A RETIRED unit still enabled for acme, as a box from before 25 has it.
+[ "$*" = "--global is-enabled --quiet severance-runtime@acme.service" ] &&
+  exit 0
 exit 3
 EOF2
 chmod +x "$T/bin/systemctl"
@@ -184,11 +187,15 @@ printf '%s\n' "$out" | grep -q 'xdg-desktop-portal portals.conf' &&
 want "$T/userunits/severance-tray@.service" "the tray unit is not installed"
 want "dry-run: systemctl --global enable severance-tray@newe.service" \
   "the tray unit is not enabled"
-# The runtime links (WAYLAND_DISPLAY=wayland-0 resolves through them).
-want "$T/userunits/severance-runtime@.service" \
-  "the runtime-link unit is not installed"
-want "dry-run: systemctl --global enable severance-runtime@newe.service" \
-  "the runtime-link unit is not enabled"
+# The display's enclave end (it binds WAYLAND_DISPLAY=wayland-0 in the
+# account's runtime dir).
+want "$T/userunits/severance-display-enclave@.service" \
+  "the display's enclave-end unit is not installed"
+want "dry-run: systemctl --global enable \
+severance-display-enclave@newe.service" \
+  "the display's enclave-end unit is not enabled"
+printf '%s\n' "$out" | grep -q 'severance-runtime' &&
+  fail "provision installed or enabled the retired runtime unit: $out"
 # ORDER: linger starts the user manager at once and a manager reads
 # environment.d when it starts, so the file must exist before linger is on.
 # The other order was measured live: a session with no enclave environment.
@@ -231,10 +238,20 @@ unset DRL
 grep -q '^alice-acme:' "$T/subuid" || {
   echo 'alice-acme:231072:65536' >> "$T/subuid"
   echo 'alice-acme:231072:65536' >> "$T/subgid"; }
+# From before 25: the retired runtime unit's template is placed (and, by
+# the stub, its acme instance enabled).
+: > "$T/userunits/severance-runtime@.service"
 : > "$T/linger/alice-acme"
 # Its user manager is RUNNING (the stub says so), so a rewritten
 # environment.d must be followed by a reload, or it waits for a reboot.
 out=$(prov acme) || fail "provision of a provisioned enclave failed: $out"
+want "dry-run: runuser -u alice-acme -- env XDG_RUNTIME_DIR=/run/user/990 \
+systemctl --user stop severance-runtime@acme.service" \
+  "the retired runtime unit is not stopped in the running session"
+want "dry-run: systemctl --global disable severance-runtime@acme.service" \
+  "the retired runtime unit is not disabled"
+want "dry-run: rm -f $T/userunits/severance-runtime@.service" \
+  "the retired runtime template is not removed"
 want "dry-run: runuser -u alice-acme -- env XDG_RUNTIME_DIR=/run/user/990 \
 systemctl --user daemon-reload" "a running session is not reloaded"
 printf '%s\n' "$out" | grep -E 'dry-run: (useradd|usermod|loginctl)' &&
@@ -332,28 +349,53 @@ case $(envck) in *"[FAIL]"*"60-late.conf:WAYLAND_DISPLAY"*) ;;
 esac
 rm -f "$EH/60-late.conf"
 
-# The display link, checked as ROOT (the runtime dir is the account's): the
-# right link passes, a wrong one is named. A stub id says root.
-RU=$T/ru
-mkdir -p "$RU/990"
-cat > "$T/bin2-id" <<'EOF2'
+# The display, checked as ROOT (the runtime dir is the account's): the
+# handoff must be the account's socket; the display socket may be absent (no
+# lease) or the account's socket, and a symlink is the retired runtime link.
+# A stub id says root; a stub stat reports this test's own files as owned by
+# uid 990, the account the getent stub names, which no file here can be.
+RU=$T/ru SR=$T/sr
+mkdir -p "$RU/990" "$SR/acme/enclave" "$T/idbin"
+cat > "$T/idbin/id" <<'EOF2'
 #!/bin/sh
 [ "$1" = -u ] && { echo 0; exit 0; }
 exec /usr/bin/id "$@"
 EOF2
-mkdir -p "$T/idbin"; mv "$T/bin2-id" "$T/idbin/id"; chmod +x "$T/idbin/id"
-linkck() {
-  SEVERANCE_RUN_USER_ROOT=$RU; export SEVERANCE_RUN_USER_ROOT
+cat > "$T/idbin/stat" <<EOF2
+#!/bin/sh
+_s=\$(/usr/bin/stat "\$@") || exit
+printf '%s\n' "\$_s" | sed "s/ $(id -u)\\\$/ \${STAT_AS:-990}/"
+EOF2
+chmod +x "$T/idbin/id" "$T/idbin/stat"
+mksock() { python3 -I -c 'import socket,sys
+socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$1"; }
+displayck() {
+  SEVERANCE_RUN_USER_ROOT=$RU SEVERANCE_SHARE_ROOT=$SR
+  export SEVERANCE_RUN_USER_ROOT SEVERANCE_SHARE_ROOT
   _o=$PATH; PATH="$T/idbin:$PATH"
-  render acme _pv_check_runtime_link
-  PATH=$_o; unset SEVERANCE_RUN_USER_ROOT
+  render acme _pv_check_display
+  PATH=$_o; unset SEVERANCE_RUN_USER_ROOT SEVERANCE_SHARE_ROOT
 }
-ln -sfn /run/severance/acme/wayland-0 "$RU/990/wayland-0"
-case $(linkck) in *"[OK]"*"wayland-0 -> /run/severance/acme/wayland-0"*) ;;
-  *) fail "a correct display link was not accepted: $(linkck)" ;; esac
-ln -sfn /elsewhere "$RU/990/wayland-0"
-case $(linkck) in *"[FAIL]"*"'/elsewhere'"*) ;;
-  *) fail "a wrong display link was not named: $(linkck)" ;; esac
+case $(displayck) in *"[FAIL]"*"display handoff is 'missing'"*) ;;
+  *) fail "a missing handoff was not failed: $(displayck)" ;; esac
+mksock "$SR/acme/enclave/display"
+case $(displayck) in *"[OK]"*"display handoff served"*) ;;
+  *) fail "a served handoff was not accepted: $(displayck)" ;; esac
+# A handoff some other uid serves is not the enclave's.
+export STAT_AS=1234
+case $(displayck) in *"[FAIL]"*"display handoff is 'socket 1234'"*) ;;
+  *) fail "a handoff served by another uid passed: $(displayck)" ;; esac
+unset STAT_AS
+case $(displayck) in *"[OK]"*"display socket closed"*) ;;
+  *) fail "no lease was not said as closed: $(displayck)" ;; esac
+mksock "$RU/990/wayland-0"
+case $(displayck) in *"[OK]"*"display socket open, the account's own"*) ;;
+  *) fail "the account's display socket was not accepted: $(displayck)" ;;
+esac
+rm -f "$RU/990/wayland-0"
+ln -s /run/severance/acme/wayland-0 "$RU/990/wayland-0"
+case $(displayck) in *"[FAIL]"*"retired runtime link"*) ;;
+  *) fail "the retired runtime link was not failed: $(displayck)" ;; esac
 
 # THE CODE IS PART OF THE RENDER: its last line is the hash of the program
 # the unit runs, so new code is a changed unit.
@@ -364,7 +406,8 @@ _r=$(UNIT_ARG=severance-tray@.service render acme _pv_test_render)
   fail "the tray unit's render does not end with its code's hash: $_r"
 # A CURRENT unit is only started in the running session (a no-op when it
 # runs); a CHANGED one is restarted, so new code runs now, not at a reboot.
-for _u in severance-notify-enclave severance-tray; do
+for _u in severance-notify-enclave severance-tray severance-display-enclave
+do
   UNIT_ARG=$_u@.service render acme _pv_test_render \
     > "$T/userunits/$_u@.service"
 done
@@ -378,8 +421,19 @@ want "$_ss restart severance-tray@acme.service" \
   "a unit whose file changed was not restarted"
 printf '%s\n' "$out" | grep -q "restart severance-notify-enclave@acme" &&
   fail "a current unit was restarted: $out"
-for _u in severance-notify-enclave severance-tray; do
-  rm -f "$T/userunits/$_u@.service"; done
+for _u in severance-notify-enclave severance-tray severance-display-enclave
+do rm -f "$T/userunits/$_u@.service"; done
+
+# The retired runtime unit, placed above and enabled by the stub: check
+# FAILS while it remains, which provision repairs.
+SYSTEMD_USER_UNIT_DIR=$T/userunits; export SYSTEMD_USER_UNIT_DIR
+_uc=$(render acme _pv_check_user_units)
+unset SYSTEMD_USER_UNIT_DIR
+case $_uc in *"[FAIL]"*"severance-runtime@.service is retired but present"*)
+  ;; *) fail "check passes a retired template still present: $_uc" ;; esac
+case $_uc in *"[FAIL]"*"severance-runtime@acme.service is retired but"*) ;;
+  *) fail "check passes a retired unit still enabled: $_uc" ;; esac
+rm -f "$T/userunits/severance-runtime@.service"
 
 # The portal ROUTING is the integrator's file; check asserts only that every
 # portals config the enclave has sends ScreenCast to wlr, since which one
@@ -439,7 +493,8 @@ DRY=1; out=$(fgt acme) || fail "forget (dry) failed: $out"
 # Every socket that lives there goes, the PipeWire one (the integrator's,
 # in severance's dir) and the enclave-served tray bus included, then both
 # directories: a leftover makes the rmdir fail and the dir outlive forget.
-for f in wayland-0 pulse relay pipewire-0 pipewire-0.lock enclave/tray-bus; do
+for f in pulse relay pipewire-0 pipewire-0.lock enclave/tray-bus \
+  enclave/display; do
   printf '%s\n' "$out" | grep -q "^dry-run: rm -f .*$T/run/acme/$f" ||
     fail "forget does not remove $f from the share dir"
 done
@@ -453,7 +508,7 @@ want "dry-run: chown -R root:root $HR/alice-acme.retired-" \
   "the retired home is not taken away from the freed uid"
 want "dry-run: userdel alice-acme" "the account is not removed"
 for u in severance-display severance-notify-owner severance-notify-enclave \
-  severance-tray severance-runtime
+  severance-tray severance-display-enclave severance-runtime
 do
   want "dry-run: systemctl --global disable $u@acme.service" \
     "forget leaves $u enabled"

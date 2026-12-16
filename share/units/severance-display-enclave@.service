@@ -1,0 +1,23 @@
+# Managed by severance (docs/enclave-user.md). A USER unit: the ENCLAVE's
+# end of its restricted display (libexec/severance-display serve), in the
+# enclave account's lingering user manager. On the owner's request it binds
+# the enclave's own $XDG_RUNTIME_DIR/wayland-0 and hands over the listening
+# fd, which the owner's severance-display@ registers with the compositor;
+# the socket lives while that lease is held. The instance name is the
+# enclave. Rendered by `severance enclave provision` into /etc/systemd/user,
+# root-owned, enabled globally; the ExecCondition lets only the account
+# whose SEVERANCE_ENCLAVE (its environment.d) names this instance run it.
+# Exit 2 (usage) is not retried.
+[Unit]
+Description=severance: the display socket of enclave %i, enclave's end
+Before=default.target
+
+[Service]
+ExecCondition=/bin/sh -c 'test "$SEVERANCE_ENCLAVE" = "%i"'
+ExecStart=@LIBEXEC@/severance-display serve %i
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=default.target

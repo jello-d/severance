@@ -30,20 +30,22 @@ decision.
 - **Runs the enclave's containers as the enclave.** Rootless dockerd as a
   root-owned SYSTEM unit, `severance-dockerd@<account>`, with its socket in
   the account's own runtime dir. Nothing personal owns its namespaces.
-- **Narrowed desktop access**, one socket each, in
-  `/run/severance/<enclave>/`:
-  - `wayland-0`, a display socket registered through
+- **Narrowed desktop access**, one socket each:
+  - `wayland-0` in the enclave's OWN runtime dir, a display socket the
+    enclave binds and your session registers through
     `wp_security_context_manager_v1`, so the compositor offers the enclave
     only an allowlist of protocols: no screen capture, no clipboard
-    reading, no synthetic input. The enclave sees it as
-    `WAYLAND_DISPLAY=wayland-0`, through a link in its own runtime dir.
-  - `pulse`, its audio.
-  - `pipewire-0`, its video, on the login user's one PipeWire, where a
-    WirePlumber access script shipped here shows the enclave only the
-    objects its own clients made. Screen sharing goes this way, through
-    the enclave's own portal and a window-only chooser.
-  - `enclave/tray-bus`, a private bus on which the enclave's tray items
-    are relayed to your tray.
+    reading, no synthetic input. It is the enclave's own socket where a
+    desktop app expects one, so confined (AppArmor) apps reach it too.
+    `severance enclave display-client` lets you probe it.
+  - the rest in `/run/severance/<enclave>/`:
+    - `pulse`, its audio.
+    - `pipewire-0`, its video, on the login user's one PipeWire, where a
+      WirePlumber access script shipped here shows the enclave only the
+      objects its own clients made. Screen sharing goes this way, through
+      the enclave's own portal and a window-only chooser.
+    - `enclave/tray-bus`, a private bus on which the enclave's tray items
+      are relayed to your tray.
 - **Relays notifications**, both ways: the enclave's notifications reach
   your notification daemon with the ENCLAVE's name as the app name, and a
   click comes back, with an activation token so the app can raise its own

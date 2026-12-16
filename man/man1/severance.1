@@ -140,9 +140,11 @@ survives a forget and re-provision, while the uid behind it may not.
 The enclave registry, one line per enclave, TAB-separated: name, account,
 uid (\fB-\fR until the account exists), home, share dir, and then the
 enclave's sockets as absolute paths: display (the restricted Wayland
-socket), audio (a pulse native socket), video (the PipeWire socket) and
-tray (the tray bus, served by the enclave). A socket exists only while its
-side serves it. Columns are only ever APPENDED, so take fields by number.
+socket, in the enclave's own runtime dir and reachable only by the
+enclave; \fB-\fR until the account exists), audio (a pulse native socket),
+video (the PipeWire socket) and tray (the tray bus, served by the
+enclave). A socket exists only while its side serves it. Columns are
+only ever APPENDED, so take fields by number.
 Exit 0 means the list is complete; exit 1 means a record could not be read
 (named on stderr) while the readable ones are still printed, so the list
 must not be acted on as complete.
@@ -165,8 +167,9 @@ and
 .B render
 groups, subordinate id ranges, its
 .IR environment.d ,
-linger, the share dir, the docker unit, and the user units for the display,
-the relays and the runtime link. Idempotent. Run as root.
+linger, the share dir, the docker unit, and the user units for the
+display's two ends and the relays; a retired user unit is stopped, disabled
+and removed. Idempotent. Run as root.
 .TP
 .BI "enclave check" " [name...]"
 Audit enclaves; non-zero on drift. With
@@ -175,6 +178,17 @@ set it also reports, never enforces, a repo matching the glob in the
 owner's
 .I ~/src
 and one not matching it in the enclave's.
+.TP
+.BI "enclave display-client " "name cmd " \fR[ arg \fR...]
+As the enclave's owner, run
+.I cmd
+in place with
+.B WAYLAND_SOCKET
+set to a client connection on the enclave's display socket, which the
+owner cannot otherwise reach, so a probe such as
+.B wayland-info
+sees exactly what the enclave's apps are offered. Exit 1 when the display
+is not open (no owner session holds it) or its service is not running.
 .PP
 The root-run
 .B enclave

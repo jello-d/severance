@@ -74,7 +74,8 @@ zwp_idle_inhibit_manager_v1 zwp_linux_dmabuf_v1 zwp_pointer_constraints_v1
 zwp_pointer_gestures_v1 zwp_primary_selection_device_manager_v1
 zwp_relative_pointer_manager_v1 zwp_tablet_manager_v2 zxdg_decoration_manager_v1
 zxdg_exporter_v2 zxdg_output_manager_v1"
-RUN=$T/run; mkdir -m 0700 "$RUN"; mkdir -p "$T/share/acme"
+RUN=$T/run; mkdir -m 0700 "$RUN"; mkdir -p "$T/share/acme/enclave"
+ERT=$T/ert; mkdir -m 0700 "$ERT"   # the enclave's runtime dir
 printf '%s\n' '[core]' 'plugins = security-context-v1' 'xwayland = false' \
   '' '[security-context-v1]' \
   "allowed_protocols = $(printf '%s' "$ALLOW" | tr '\n' ' ' |
@@ -92,12 +93,17 @@ while [ -z "$WLD" ] && [ "$i" -lt 100 ]; do
   i=$((i + 1)); sleep 0.1
 done
 [ -n "$WLD" ] || fail "the private wayfire made no socket"
+# The display's two ends: the enclave's binds the socket, the owner's
+# registers it.
+env XDG_RUNTIME_DIR="$ERT" SEVERANCE_SHARE_ROOT="$T/share" \
+  "$HERE/libexec/severance-display" serve acme > "$T/serve.log" 2>&1 &
+SP=$!
 env WAYLAND_DISPLAY="$WLD" XDG_RUNTIME_DIR="$RUN" \
   SEVERANCE_SHARE_ROOT="$T/share" "$HERE/libexec/severance-display" acme \
   > "$T/display.log" 2>&1 &
 DP=$!
 # shellcheck disable=SC2064
-trap "kill $DP $WFP 2>/dev/null || :; rm -rf $_C" EXIT INT TERM
+trap "kill $DP $SP $WFP 2>/dev/null || :; rm -rf $_C" EXIT INT TERM
 i=0
 until grep -q '^ready' "$T/display.log" 2>/dev/null; do
   i=$((i + 1)); [ "$i" -lt 50 ] || fail "no enclave socket"
@@ -108,7 +114,7 @@ done
 # It must also have WAITED, i.e. actually put a window up and not crashed.
 start=$(date +%s)
 rc=0; out=$(printf 'Window: Meet (google-chrome)\n' | timeout 30 env \
-  WAYLAND_DISPLAY="$T/share/acme/wayland-0" XDG_RUNTIME_DIR="$RUN" \
+  WAYLAND_DISPLAY="$ERT/wayland-0" XDG_RUNTIME_DIR="$RUN" \
   GSK_RENDERER=cairo SEVERANCE_ENCLAVE=acme SEVERANCE_CHOOSER_TIMEOUT=2 \
   "$C" 2>"$T/chooser.err") || rc=$?
 took=$(( $(date +%s) - start ))

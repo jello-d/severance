@@ -18,7 +18,9 @@ spelling is live.
 > **If you are reading this because something broke:** every retired verb
 > exits 1 (refuse) and says what replaced it. Never 2: a veto hook reads 2
 > as "warn, then proceed", so a stale caller of a retired verb fails closed.
-> The latest retirement, the whole group model, is entry 24.
+> The latest retirement, the whole group model, is entry 24. The latest
+> change, entry 25, moves the display socket into the enclave's runtime
+> dir.
 
 ## 1. `severance context` is retired
 
@@ -465,6 +467,7 @@ display dead for exactly that reason, measured inside an enclave).
 **Nothing published moves.** The socket's absolute path is still column 6
 of `severance enclaves`, and a consumer outside the enclave should keep
 reading it there. `severance enclave check` verifies the link, as root.
+(Entry 25 later moves the socket itself, and retires the link.)
 
 ## 22. The notification relay carries the click's activation token
 
@@ -559,3 +562,44 @@ runs `severance check`. Removed from the package:
     removed  share/tools
     removed  share/runner/docker-sock.service
     removed  share/enclave/CLAUDE.md
+
+## 25. The display socket is the enclave's own; `enclave display-client`
+
+The enclave's restricted display socket moves out of the share dir into
+the account's OWN runtime dir, and the enclave binds it:
+
+    was  <share>/wayland-0              bound by the login user, linked
+                                        from $XDG_RUNTIME_DIR/wayland-0
+    now  /run/user/<uid>/wayland-0      bound by the account
+
+An AppArmor-confined app's stock policy admits only a display socket under
+`/run/user/*/` that its own uid owns, so confined apps in an enclave could
+not open the old one (measured: evince, "Failed to open display", the
+kernel naming the share-dir socket). The new one is exactly what that
+policy expects, so no policy of ours is needed.
+
+**Column 6 of `severance enclaves` changes** to the new path, and is `-`
+while the account does not exist. It is reachable by the ENCLAVE only, so
+a consumer running as the enclave (WAYLAND_DISPLAY for a tool run as the
+account) keeps working by reading it. A consumer running as the LOGIN
+USER can no longer connect to it; to probe it, use the new verb:
+
+    severance enclave display-client <name> <cmd> [arg...]
+
+runs `<cmd>` in place with WAYLAND_SOCKET set to a client connection on
+the enclave's display socket (libwayland clients such as `wayland-info`
+accept it); exit 1 when the display is not open or its service is not
+running. A consumer that tests column 6 with `-S` as the login user now
+sees nothing there and must not read that as "no display": switch to the
+verb.
+
+Inside the enclave nothing changes: WAYLAND_DISPLAY is still `wayland-0`
+(entry 21), now the socket itself rather than a link.
+
+The user unit `severance-runtime@<enclave>` (the link) is RETIRED:
+provision stops, disables and removes it, and `enclave check` fails while
+it remains. Its replacement is `severance-display-enclave@<enclave>`, the
+enclave's end of the display; `severance-display@<enclave>` keeps its
+name and is the login user's end. `enclave check` now asserts the handoff
+is served and that the display socket, when open, is the account's own
+socket and not the old link.
