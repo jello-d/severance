@@ -194,6 +194,11 @@ want "$T/userunits/severance-display-enclave@.service" \
 want "dry-run: systemctl --global enable \
 severance-display-enclave@newe.service" \
   "the display's enclave-end unit is not enabled"
+# The pulse relay: the enclave's own pulse socket.
+want "$T/userunits/severance-pulse@.service" \
+  "the pulse relay unit is not installed"
+want "dry-run: systemctl --global enable severance-pulse@newe.service" \
+  "the pulse relay unit is not enabled"
 printf '%s\n' "$out" | grep -q 'severance-runtime' &&
   fail "provision installed or enabled the retired runtime unit: $out"
 # ORDER: linger starts the user manager at once and a manager reads
@@ -318,7 +323,7 @@ printf '%s\n' "$xd" | grep -qx \
   fail "the portal does not run THIS install's chooser: $xd"
 env_out=$(render acme _pv_render_env)
 for l in SEVERANCE_ENCLAVE=acme WAYLAND_DISPLAY=wayland-0 \
-         PULSE_SERVER=unix:/run/severance/acme/pulse \
+         PULSE_SERVER=unix:/run/user/990/pulse/native \
          PIPEWIRE_REMOTE=/run/severance/acme/pipewire-0 \
   DOCKER_HOST=unix:///run/severance-docker-alice-acme/docker.sock; do
   printf '%s\n' "$env_out" | grep -qx "$l" || fail "environment lacks $l"
@@ -424,6 +429,24 @@ printf '%s\n' "$out" | grep -q "restart severance-notify-enclave@acme" &&
 for _u in severance-notify-enclave severance-tray severance-display-enclave
 do rm -f "$T/userunits/$_u@.service"; done
 
+# The enclave's own pulse socket, as root: missing fails, the account's
+# socket passes (the stub stat reports this test's files as uid 990).
+pulseck() {
+  SEVERANCE_RUN_USER_ROOT=$RU; export SEVERANCE_RUN_USER_ROOT
+  _o=$PATH; PATH="$T/idbin:$PATH"
+  render acme _pv_check_pulse
+  PATH=$_o; unset SEVERANCE_RUN_USER_ROOT
+}
+case $(pulseck) in *"[FAIL]"*"pulse/native is 'missing'"*) ;;
+  *) fail "a missing pulse socket was not failed: $(pulseck)" ;; esac
+mkdir -p "$RU/990/pulse"; mksock "$RU/990/pulse/native"
+case $(pulseck) in *"[OK]"*"pulse socket open, the account's own"*) ;;
+  *) fail "the account's pulse socket was not accepted: $(pulseck)" ;; esac
+export STAT_AS=1234
+case $(pulseck) in *"[FAIL]"*"is 'socket 1234'"*) ;;
+  *) fail "a pulse socket another uid owns passed: $(pulseck)" ;; esac
+unset STAT_AS
+
 # The retired runtime unit, placed above and enabled by the stub: check
 # FAILS while it remains, which provision repairs.
 SYSTEMD_USER_UNIT_DIR=$T/userunits; export SYSTEMD_USER_UNIT_DIR
@@ -508,7 +531,7 @@ want "dry-run: chown -R root:root $HR/alice-acme.retired-" \
   "the retired home is not taken away from the freed uid"
 want "dry-run: userdel alice-acme" "the account is not removed"
 for u in severance-display severance-notify-owner severance-notify-enclave \
-  severance-tray severance-display-enclave severance-runtime
+  severance-tray severance-display-enclave severance-pulse severance-runtime
 do
   want "dry-run: systemctl --global disable $u@acme.service" \
     "forget leaves $u enabled"

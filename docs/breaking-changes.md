@@ -18,8 +18,8 @@ spelling is live.
 > **If you are reading this because something broke:** every retired verb
 > exits 1 (refuse) and says what replaced it. Never 2: a veto hook reads 2
 > as "warn, then proceed", so a stale caller of a retired verb fails closed.
-> The latest retirement, the whole group model, is entry 24. The latest
-> change, entry 25, moves the display socket into the enclave's runtime
+> The latest retirement, the whole group model, is entry 24. Entries 25
+> and 26 give the enclave its own display and pulse sockets in its runtime
 > dir.
 
 ## 1. `severance context` is retired
@@ -603,3 +603,25 @@ enclave's end of the display; `severance-display@<enclave>` keeps its
 name and is the login user's end. `enclave check` now asserts the handoff
 is served and that the display socket, when open, is the account's own
 socket and not the old link.
+
+## 26. An enclave's PULSE_SERVER is its own socket
+
+Inside an enclave, PULSE_SERVER was the share dir's socket
+(`unix:/run/severance/<enclave>/pulse`). It is now the account's OWN
+`unix:/run/user/<uid>/pulse/native`, which the new user unit
+`severance-pulse@<enclave>` binds and relays, bytes and passed fds alike,
+to that same share-dir socket. An AppArmor-confined app's stock policy
+admits only `owner @{run}/user/*/pulse/native`, so confined apps in an
+enclave could not reach the old one.
+
+**Column 7 of `severance enclaves` does NOT move:** it is still
+`<share>/pulse`, the socket the OWNER's pipewire-pulse serves, which is
+what an integrator renders into that daemon's `server.address`. What
+changes is that column 7 is no longer the string the enclave's own
+environment carries (entry 19 said it was): the enclave reaches it only
+through the relay. A consumer that compared the two must stop.
+
+Every enclave client now reaches pipewire-pulse from the relay's process,
+so a pid the server reads off the socket is the relay's; the app's own
+properties (its name) are unchanged, since pulse clients send them.
+`enclave check` asserts the account's socket is there, as root.

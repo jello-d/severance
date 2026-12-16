@@ -134,7 +134,8 @@ _PV_USER_UNITS="severance-display@.service:owner
 severance-notify-owner@.service:owner
 severance-notify-enclave@.service:enclave
 severance-tray@.service:enclave
-severance-display-enclave@.service:enclave"
+severance-display-enclave@.service:enclave
+severance-pulse@.service:enclave"
 # RETIRED user units, same shape: provision stops, disables and removes them,
 # check fails while one remains, forget disables them too.
 _PV_RETIRED_USER_UNITS="severance-runtime@.service:enclave"
@@ -304,7 +305,9 @@ _pv_render_env() {
   # severance-display-enclave@ binds `wayland-0` ($EN_SOCK_DISPLAY): some
   # tools join the two themselves and get an absolute value wrong.
   echo "WAYLAND_DISPLAY=wayland-0"
-  echo "PULSE_SERVER=unix:$EN_SOCK_AUDIO"
+  # The enclave's OWN socket (severance-pulse@ relays it to the owner's),
+  # so a confined app's stock AppArmor policy admits it.
+  echo "PULSE_SERVER=unix:$EN_PULSE"
   echo "PIPEWIRE_REMOTE=$EN_SOCK_VIDEO"
   [ "$EN_DOCKER" = yes ] &&
     echo "DOCKER_HOST=unix:///run/severance-docker-$EN_ACCOUNT/docker.sock"
@@ -411,6 +414,7 @@ _pv_check() {   # [name...]
     _pv_check_docker
     _pv_check_user_units
     _pv_check_display
+    _pv_check_pulse
     _pv_check_repos
   done
   return "$REPORT_RC"
@@ -931,6 +935,21 @@ _pv_check_display() {
          "(a symbolic link is the retired runtime link: restart" \
          "severance-display-enclave@$EN_NAME)" ;;
   esac
+}
+
+# The enclave's own pulse socket, read as root (its runtime dir is 0700).
+_pv_check_pulse() {
+  if [ "$(id -u)" != 0 ]; then
+    _ok "pulse socket unverifiable here (inside a 0700 runtime dir)"
+    return 0; fi
+  [ "$EN_UID" != - ] || return 0
+  _pv_ps=$(stat -c '%F %u' "$EN_PULSE" 2>/dev/null) || _pv_ps=missing
+  if [ "$_pv_ps" = "socket $EN_UID" ]; then
+    _ok "pulse socket open, the account's own ($EN_PULSE)"
+  else
+    _bad "$EN_PULSE is '$_pv_ps', want the account's socket (is" \
+      "severance-pulse@$EN_NAME running?)"
+  fi
 }
 
 # `severance enclave display-client <name> <cmd> [arg...]`, as the owner:

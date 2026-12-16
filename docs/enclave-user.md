@@ -174,7 +174,16 @@ group, and its sockets are made 0770 so only that group connects.
   COMPOSITOR SUPPORTS THE ALLOWLIST, ENCLAVES GET NO DISPLAY AT ALL; there is
   no interim "open the socket" fallback.
 - AUDIO: one pulse address for the enclave, with ordinary access. The
-  socket existing is the gate. Narrower audio (no capture of the login
+  socket existing is the gate. The enclave's apps do not name it: its
+  PULSE_SERVER is its OWN `$XDG_RUNTIME_DIR/pulse/native`, which
+  severance-pulse@<enclave> (libexec/severance-pulse, in its lingering
+  manager) binds and relays, bytes and passed fds, to the share dir's
+  `pulse`. That is the path an AppArmor-confined app's stock policy admits
+  (`owner @{run}/user/*/pulse/native`); the share dir's is not. The owner's
+  side still sees every enclave client arrive on `pulse`, so nothing about
+  access changes. PipeWire's own socket needs no such relay: the stock
+  audio abstraction admits no PipeWire socket at all, so a confined app
+  uses pulse everywhere. Narrower audio (no capture of the login
   user's playback) is proven possible and deliberately deferred.
 - VIDEO: the login user's ONE PipeWire also listens on `pipewire-0`,
   and every client connecting there carries the socket's property

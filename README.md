@@ -39,7 +39,9 @@ decision.
     desktop app expects one, so confined (AppArmor) apps reach it too.
     `severance enclave display-client` lets you probe it.
   - the rest in `/run/severance/<enclave>/`:
-    - `pulse`, its audio.
+    - `pulse`, its audio, served by your pipewire-pulse. The enclave
+      reaches it through its OWN `$XDG_RUNTIME_DIR/pulse/native`, a relay
+      at the path confined (AppArmor) apps are allowed.
     - `pipewire-0`, its video, on the login user's one PipeWire, where a
       WirePlumber access script shipped here shows the enclave only the
       objects its own clients made. Screen sharing goes this way, through

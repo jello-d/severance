@@ -21,10 +21,14 @@
 #                                         by the ENCLAVE in its own runtime
 #                                         dir (`-` while there is no account);
 #                                         only the enclave can reach it
-#   EN_SOCK_AUDIO    <share>/pulse         audio, a pulse native socket
+#   EN_SOCK_AUDIO    <share>/pulse         audio, a pulse native socket the
+#                                         OWNER's pipewire-pulse serves
 #   EN_SOCK_VIDEO    <share>/pipewire-0    the PipeWire socket (video)
 #   EN_SOCK_TRAY     <share>/enclave/tray-bus  the tray bus (served by the
 #                                         ENCLAVE; the rest by the owner)
+# and one the enclave's environment names but nothing publishes:
+#   EN_PULSE    /run/user/<uid>/pulse/native  the enclave's OWN pulse
+#               socket, relayed to EN_SOCK_AUDIO (`-` with no account)
 # `owner` is a key rather than "whoever runs this" because the account name
 # must come out the same whether root, the owner or the enclave asks.
 
@@ -97,8 +101,11 @@ en_load() {   # <name>
   EN_SOCK_VIDEO=$EN_SHARE/pipewire-0 EN_SOCK_TRAY=$EN_SHARE/enclave/tray-bus
   EN_UID=$(getent passwd "$EN_ACCOUNT" 2>/dev/null | cut -d: -f3)
   [ -n "$EN_UID" ] || EN_UID=-
-  EN_SOCK_DISPLAY=-
-  [ "$EN_UID" = - ] || EN_SOCK_DISPLAY=$SEV_RUN_USER_ROOT/$EN_UID/wayland-0
+  EN_SOCK_DISPLAY=- EN_PULSE=-
+  if [ "$EN_UID" != - ]; then
+    EN_SOCK_DISPLAY=$SEV_RUN_USER_ROOT/$EN_UID/wayland-0
+    EN_PULSE=$SEV_RUN_USER_ROOT/$EN_UID/pulse/native
+  fi
 }
 
 # The parsed values' rules, apart from the parse. Reasons on stderr.

@@ -1,0 +1,168 @@
+#!/usr/bin/python3 -I
+"""severance-pulse <enclave>: the enclave's OWN pulse socket, relayed.
+
+Runs as the enclave account, in its user manager (docs/enclave-user.md).
+Binds $XDG_RUNTIME_DIR/pulse/native, the path every pulse client looks for
+by default and the one an AppArmor-confined app's stock policy admits
+("owner @{run}/user/*/pulse/native"), and relays each connection, bytes and
+passed fds alike, to <share>/<enclave>/pulse, the socket the OWNER's
+pipewire-pulse serves for this enclave. Nothing about access changes: the
+owner's side still sees every enclave client arrive on that one socket.
+
+A connection the owner's socket refuses (the owner is logged out) is closed
+at once, so an app fails rather than hangs. Exits 1 when another server
+already listens on the path (a pipewire-pulse inside the enclave would be
+two servers for one name); a stale socket is replaced, any other file is
+refused and kept.
+"""
+
+import array
+import os
+import re
+import signal
+import socket
+import stat
+import sys
+import threading
+
+MAXFDS = 64   # per message; pulse and PipeWire pass a handful at most
+
+
+def say(msg):
+    sys.stderr.write("severance-pulse: %s\n" % msg)
+    sys.stderr.flush()
+
+
+def die(msg, code=1):
+    say(msg)
+    sys.exit(code)
+
+
+def fds_of(anc):
+    got = []
+    for level, kind, data in anc:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            a = array.array("i")
+            a.frombytes(data[:len(data) - len(data) % a.itemsize])
+            got.extend(a)
+    return got
+
+
+def pump(src, dst):
+    """One direction, until EOF or an error. A passed fd travels with the
+    bytes it arrived with; a truncated set of fds (more than MAXFDS) ends
+    the connection rather than deliver a message missing some."""
+    space = socket.CMSG_SPACE(MAXFDS * array.array("i").itemsize)
+    drop = False
+    try:
+        while True:
+            data, anc, flags, _ = src.recvmsg(65536, space)
+            fds = fds_of(anc)
+            try:
+                if flags & socket.MSG_CTRUNC:
+                    say("a message carried more than %d fds; dropping the "
+                        "connection" % MAXFDS)
+                    drop = True
+                    break
+                if not data and not fds:
+                    break
+                anc_out = ([(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                             array.array("i", fds))] if fds else [])
+                sent = dst.sendmsg([data], anc_out)
+                if sent < len(data):
+                    dst.sendall(data[sent:])
+            finally:
+                for fd in fds:
+                    os.close(fd)
+    except OSError:
+        pass
+    # An EOF is passed on as one (half-close); a DROPPED connection ends
+    # both directions, or the other pump would hold the app open.
+    ends = (((dst, socket.SHUT_RDWR), (src, socket.SHUT_RDWR)) if drop else
+            ((dst, socket.SHUT_WR), (src, socket.SHUT_RD)))
+    for s, how in ends:
+        try:
+            s.shutdown(how)
+        except OSError:
+            pass
+
+
+def pair(client, upstream):
+    def run():
+        try:
+            up = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                up.connect(upstream)
+            except OSError:
+                up.close()
+                return
+            back = threading.Thread(target=pump, args=(up, client),
+                                    daemon=True)
+            back.start()
+            pump(client, up)
+            back.join()
+            up.close()
+        finally:
+            client.close()
+    threading.Thread(target=run, daemon=True).start()
+
+
+def prepare(path):
+    """A stale socket is replaced; a LIVE one is another server, refused;
+    anything else is refused and kept."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(st.st_mode):
+        die("%s exists and is not a socket; not touching it" % path)
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.connect(path)
+    except OSError:
+        os.unlink(path)
+        return
+    finally:
+        probe.close()
+    die("another pulse server already listens on %s (is pipewire-pulse "
+        "running inside the enclave?)" % path)
+
+
+def main(argv):
+    if len(argv) != 2:
+        die("usage: severance-pulse <enclave>", 2)
+    enclave = argv[1]
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", enclave):
+        die("'%s' is not an enclave name (a DNS label)" % enclave, 2)
+    root = os.environ.get("SEVERANCE_SHARE_ROOT", "/run/severance")
+    upstream = os.path.join(root, enclave, "pulse")
+    rt = os.environ.get("XDG_RUNTIME_DIR")
+    if not rt or not os.path.isdir(rt) or os.stat(rt).st_uid != os.getuid():
+        die("XDG_RUNTIME_DIR is unset or not this account's")
+    pdir = os.path.join(rt, "pulse")
+    os.makedirs(pdir, mode=0o700, exist_ok=True)
+    if os.stat(pdir, follow_symlinks=False).st_uid != os.getuid():
+        die("%s is not this account's" % pdir)
+    path = os.path.join(pdir, "native")
+    prepare(path)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(path)
+    os.chmod(path, 0o600)
+    sock.listen(64)
+
+    def stop(signum, frame):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        os._exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    print("ready: %s relays to %s" % (path, upstream), flush=True)
+    while True:
+        client, _ = sock.accept()
+        pair(client, upstream)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

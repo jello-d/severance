@@ -70,7 +70,10 @@ S=/run/severance/acme
 envout=$(env SEV_LIB="$HERE/lib" SEVERANCE_ENCLAVES_DIR="$ED" \
   PATH="$T/bin:$PATH" sh -c '. "$SEV_LIB/common_lib"
   . "$SEV_LIB/provision_lib"; en_load acme && _pv_render_env')
-for l in "WAYLAND_DISPLAY=wayland-0" "PULSE_SERVER=unix:$S/pulse" \
+# Except audio (breaking-changes 26): the enclave's PULSE_SERVER is its OWN
+# socket, relayed to column 7, which is the socket the owner serves.
+for l in "WAYLAND_DISPLAY=wayland-0" \
+  "PULSE_SERVER=unix:/run/user/990/pulse/native" \
   "PIPEWIRE_REMOTE=$S/pipewire-0"; do
   printf '%s\n' "$envout" | grep -qxF "$l" ||
     fail "the environment and the list disagree: no '$l' in $envout"
