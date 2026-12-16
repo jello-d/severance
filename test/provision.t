@@ -515,5 +515,17 @@ out=$(env SEVERANCE_ENCLAVES_DIR="$ED" SYSTEMD_UNIT_DIR="$T/units" \
   SYSTEMD_USER_UNIT_DIR="$T/userunits" \
   PATH="$T/bin:$PATH" NO_COLOR=1 sh "$SEV" enclave check 2>&1) || :
 want "present, but no enclave wants docker" "check missed a stray template"
+# Each way a named enclave cannot be loaded gets its own verdict: a missing
+# record once read "record does not parse".
+printf 'owner=alice\nnonsense=1\n' > "$ED/broken"
+out=$(env SEVERANCE_ENCLAVES_DIR="$ED" SYSTEMD_UNIT_DIR="$T/units" \
+  SYSTEMD_USER_UNIT_DIR="$T/userunits" PATH="$T/bin:$PATH" NO_COLOR=1 \
+  sh "$SEV" enclave check nosuch broken Bad_Name 2>&1) || :
+want "[FAIL] nosuch: no such enclave (no record)" "a missing record"
+want "[FAIL] broken: record does not parse" "a broken record"
+want "[FAIL] Bad_Name: not an enclave name" "a malformed name"
+printf '%s\n' "$out" | grep -q 'nosuch: record does not parse' &&
+  fail "a missing record still reads as unparseable"
+rm -f "$ED/broken"
 
 pass "add, provision, renders, forget, docker template lifecycle, privilege"

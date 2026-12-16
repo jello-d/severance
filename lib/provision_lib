@@ -385,8 +385,15 @@ _pv_check() {   # [name...]
   [ "$#" -gt 0 ] || { _ok "no enclaves declared"; return "$REPORT_RC"; }
   for _pv_e in "$@"; do
     echo "-- $_pv_e --"
-    if ! en_load "$_pv_e"; then _bad "$_pv_e: record does not parse"
-      continue; fi
+    # en_load says why on stderr; the verdict line must agree with it.
+    _pv_rc=0; en_load "$_pv_e" || _pv_rc=$?
+    case $_pv_rc in
+      0) ;;
+      1) _bad "$_pv_e: no such enclave (no record)"; continue ;;
+      *) if en_label_ok "$_pv_e"; then _bad "$_pv_e: record does not parse"
+         else _bad "$_pv_e: not an enclave name"; fi
+         continue ;;
+    esac
     _pv_check_account
     _pv_check_ids
     _pv_check_share
