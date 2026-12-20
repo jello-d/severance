@@ -136,6 +136,18 @@ account's does not parse), where answering 1 would be a guess. The keyword is
 required, since a pid and a uid are both plain numbers. Key on the NAME, which
 survives a forget and re-provision, while the uid behind it may not.
 .TP
+.BI raise " pid " \fR...
+Run AS an enclave account, by something holding a click's activation token
+that does not own the window to raise (a tmux client inside a terminal):
+raise the enclave's window belonging to the nearest of the
+.I pid
+chain, spending
+.BR XDG_ACTIVATION_TOKEN .
+The login user's session does the raise, and only for that enclave's own
+windows, through the compositor's token-gated activation. Exit 0 raised; 1
+refused or the raise service unreachable, why on stderr; 2 usage, no
+token, or not in an enclave.
+.TP
 .B enclaves
 The enclave registry, one line per enclave, TAB-separated: name, account,
 uid (\fB-\fR until the account exists), home, share dir, and then the
@@ -168,8 +180,8 @@ and
 groups, subordinate id ranges, its
 .IR environment.d ,
 linger, the share dir, the docker unit, and the user units for the
-display's two ends, the pulse relay and the relays; a retired user unit is
-stopped, disabled and removed. Idempotent. Run as root.
+display's two ends, the pulse relay, the relays and the raise; a retired
+user unit is stopped, disabled and removed. Idempotent. Run as root.
 .TP
 .BI "enclave check" " [name...]"
 Audit enclaves; non-zero on drift. With
@@ -246,9 +258,10 @@ removes it and
 fails while one survives.
 .SH MACHINE INTERFACE
 .BR current ,
-.B enclave-of
-and
+.BR enclave-of ,
 .B enclaves
+and
+.B raise
 are the STABLE contracts consumed by other tools: their output shape and exit
 codes do not change silently. So is the notification relay's marker: a
 notification relayed out of an enclave carries the ENCLAVE's name as its app

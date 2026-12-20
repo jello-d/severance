@@ -108,6 +108,7 @@ Instead each enclave gets its own directory of narrowed sockets:
         pulse         an audio socket for this enclave only
         pipewire-0    a PipeWire socket for this enclave only (video)
         relay         the notification relay's login-user end
+        raise         the login user's end of `severance raise`
         enclave/                       <account>:<login-user's group> 2710
             tray-bus  the enclave's filtered tray bus (served BY the enclave)
             display   the display handoff (served BY the enclave)
@@ -262,6 +263,28 @@ the summary ("Slack: ..."), and a hint `x-severance-enclave` = the enclave.
 What crosses is capped (summary 512, body 4096, eight actions) and the only
 hint that passes is urgency. Proven over two private buses in
 test/notify.t, a click included.
+
+RAISE. A click on an enclave item can need a window raised by a process
+that does not own it: mux switches a tmux client on the click, but the
+window is the terminal's, and no terminal but kitty can be asked to raise
+itself. An app that owns its window raises it with the relayed token
+(above); for the rest there is `severance raise <pid>...`, run in the
+enclave AFTER the app has done its own part (the switch), so the user sees
+the new state come forward. The two never mix: the click reaches the app
+through the app's own channel, untouched, and the only thing that comes
+back out is this one fixed request. The owner's side
+(`severance-raise@<enclave>`, libexec/severance-raise, in the graphical
+session) serves `<share>/raise` to the account's uid only and names the
+enclave by THAT socket, never by the request. It raises a view only if
+the compositor reports it as the enclave's (security-context engine
+`severance`, instance-id the enclave), mapped, and run by a pid the
+account owns; the pid chain is the enclave's claim, so lying about it can
+name only another of its own windows, and a pid with several windows is
+refused. The raise itself is the compositor's token-gated
+`xdg-activation/activate-view`, which spends the click's token, so a
+compromised enclave cannot pull its window over the user's at will. No
+fallback to an ungated focus. BUILT and tested against a fake compositor
+(test/raise.t); the method is wayfire-mods'.
 
 No URL relay: an enclave runs its own browser, so a link opened inside it
 opens there, which is where work links belong. (An earlier draft had one,

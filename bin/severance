@@ -34,6 +34,9 @@ usage: severance <command> [args]
   current                    which enclave THIS process is in (its name, or
                              nothing); non-zero only if it cannot tell
   enclave-of pid|uid N       which enclave another process or account is in
+  raise <pid>...             in an enclave: raise the enclave's window that
+                             runs the nearest of these pids, spending the
+                             click's XDG_ACTIVATION_TOKEN
   enclaves                   the enclave REGISTRY, one line per enclave
   enclave add <name> owner=<user> [key=val..]
                              declare an enclave in the registry (as root)
@@ -70,6 +73,10 @@ spelling fails loud rather than being quietly aliased:
   enclave display-client <name> <cmd> [arg..]
                              runs <cmd> in place, WAYLAND_SOCKET set; exit
                              1 = the display is not open or not reachable
+  raise <pid>...             as an enclave account: exit 0 = raised; 1 =
+                             refused or the raise service unreachable (why
+                             on stderr); 2 = usage, no token, or not in an
+                             enclave
 There is deliberately nothing else.
 EOF
   exit 2
@@ -83,6 +90,7 @@ case $cmd in
   current)    sev_current "$@" ;;
   enclaves)   sev_enclaves "$@" ;;
   enclave-of) sev_enclave_of "$@" ;;
+  raise)      sev_raise "$@" ;;
   enclave)  . "$SEV_LIB/provision_lib"; sev_enclave "$@" ;;
   forget)   . "$SEV_LIB/provision_lib"; sev_forget "$@" ;;
   # The GROUP MODEL's verbs (breaking-changes 24). A loud error, not an

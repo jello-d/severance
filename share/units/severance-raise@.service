@@ -1,0 +1,23 @@
+# Managed by severance (docs/enclave-user.md). A USER unit: the OWNER's end
+# of an enclave's raise (libexec/severance-raise owner), in the owner's
+# graphical session. It serves <share>/raise to the enclave account only,
+# and raises one of THAT enclave's windows through the compositor's
+# token-gated xdg-activation/activate-view. The instance name is the
+# enclave. Rendered by `severance enclave provision` into /etc/systemd/user,
+# root-owned, enabled globally; the ExecCondition lets only the owner run it
+# (only the owner can write the enclave's share dir). Exit 2 (usage) and 3
+# (no compositor IPC in the session) are not retried.
+[Unit]
+Description=severance: raising enclave %i's windows, owner's end
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecCondition=/bin/sh -c 'test -w @SHARE_ROOT@/%i'
+ExecStart=@LIBEXEC@/severance-raise owner %i
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=2 3
+
+[Install]
+WantedBy=graphical-session.target

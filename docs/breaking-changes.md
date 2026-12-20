@@ -20,7 +20,7 @@ spelling is live.
 > as "warn, then proceed", so a stale caller of a retired verb fails closed.
 > The latest retirement, the whole group model, is entry 24. Entries 25
 > and 26 give the enclave its own display and pulse sockets in its runtime
-> dir.
+> dir; 27 adds `severance raise`.
 
 ## 1. `severance context` is retired
 
@@ -625,3 +625,27 @@ Every enclave client now reaches pipewire-pulse from the relay's process,
 so a pid the server reads off the socket is the relay's; the app's own
 properties (its name) are unchanged, since pulse clients send them.
 `enclave check` asserts the account's socket is there, as root.
+
+## 27. `severance raise`, a new contract
+
+An ADDITION, so nothing existing breaks; recorded because it is a new
+machine interface an integrator wires:
+
+    severance raise <pid>...
+
+run AS an enclave account, raises the enclave's window belonging to the
+nearest of the pids (a process chain, nearest first), spending the click's
+`XDG_ACTIVATION_TOKEN`. Exit 0 raised; 1 refused or the raise service
+unreachable (why on stderr); 2 usage, no token, or not in an enclave. It
+names no enclave: it is the calling process's.
+
+Wire it as the hook of whatever, inside the enclave, holds a click it
+cannot raise a window for (a terminal multiplexer's focus hook), passing
+that tool's process chain as arguments. severance reads no other tool's
+variables: the adapting is the integrator's.
+
+It needs the new user unit `severance-raise@<enclave>` (the login user's
+end, which provision installs and enables) and a compositor serving the
+token-gated `xdg-activation/activate-view` on its IPC (wayfire-mods), with
+`WAYFIRE_SOCKET` in the session. Without that method a raise is refused,
+never done ungated.

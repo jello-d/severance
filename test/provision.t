@@ -226,8 +226,9 @@ want "$T/userunits/severance-display@.service" \
   "the display unit template is not installed"
 want "dry-run: systemctl --global enable severance-display@newe.service" \
   "the enclave's display unit is not enabled"
-# The relay: the owner's end and the enclave's end, both enabled.
-for u in severance-notify-owner severance-notify-enclave; do
+# The relay: the owner's end and the enclave's end, both enabled; and
+# the owner's raise.
+for u in severance-notify-owner severance-notify-enclave severance-raise; do
   want "$T/userunits/$u@.service" "the $u template is not installed"
   want "dry-run: systemctl --global enable $u@newe.service" \
     "the $u unit is not enabled"
@@ -311,6 +312,13 @@ for u in severance-notify-owner severance-notify-enclave; do
     "^ExecStart=$HERE/libexec/severance-notify " ||
     fail "$u does not run THIS install's relay: $ur"
 done
+ur=$(UNIT_ARG=severance-raise@.service; export UNIT_ARG
+  render acme _pv_test_render)
+printf '%s\n' "$ur" | grep -q \
+  "^ExecStart=$HERE/libexec/severance-raise owner %i" ||
+  fail "the raise unit does not run THIS install's owner end: $ur"
+printf '%s\n' "$ur" | grep -qF "test -w /run/severance/%i" ||
+  fail "the raise unit is not limited to the enclave's owner"
 er=$(UNIT_ARG=severance-notify-enclave@.service; export UNIT_ARG
   render acme _pv_test_render)
 printf '%s\n' "$er" | grep -qF 'test "$SEVERANCE_ENCLAVE" = "%i"' ||
@@ -531,7 +539,8 @@ want "dry-run: chown -R root:root $HR/alice-acme.retired-" \
   "the retired home is not taken away from the freed uid"
 want "dry-run: userdel alice-acme" "the account is not removed"
 for u in severance-display severance-notify-owner severance-notify-enclave \
-  severance-tray severance-display-enclave severance-pulse severance-runtime
+  severance-tray severance-display-enclave severance-pulse severance-raise \
+  severance-runtime
 do
   want "dry-run: systemctl --global disable $u@acme.service" \
     "forget leaves $u enabled"

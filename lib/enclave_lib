@@ -225,6 +225,24 @@ sev_current() {
   esac
 }
 
+# `severance raise <pid>...`, as an enclave account: ask the login user's
+# side to raise this enclave's window that runs the nearest pid, gated by
+# the click's XDG_ACTIVATION_TOKEN (libexec/severance-raise). The enclave
+# is THIS process's, so no argument names one.
+sev_raise() {   # <pid>...
+  _en_rc=0; en_current || _en_rc=$?
+  case $_en_rc in
+    0) ;;
+    1) echo "severance: raise: this process is in no enclave" >&2
+       return 2 ;;
+    *) echo "severance: raise: cannot tell which enclave this is (an" \
+         "unreadable enclave record)" >&2
+       return 2 ;;
+  esac
+  exec "${SEVERANCE_SELF%/bin/*}/libexec/severance-raise" ask \
+    "$EN_CURRENT" "$@"
+}
+
 # `severance enclave-of pid <PID> | uid <UID>`: the OUTSIDE lookups, one
 # contract for both (breaking-changes 16 and 17). Exit 0 and the enclave's
 # name; 1, silent, when in none; 2 when it cannot answer, where 1 would be a

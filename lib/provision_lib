@@ -132,6 +132,7 @@ _PV_DISPLAY=severance-display@.service
 # Every USER unit an enclave gets, as <template>:<whose session runs it>.
 _PV_USER_UNITS="severance-display@.service:owner
 severance-notify-owner@.service:owner
+severance-raise@.service:owner
 severance-notify-enclave@.service:enclave
 severance-tray@.service:enclave
 severance-display-enclave@.service:enclave

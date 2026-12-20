@@ -1,0 +1,344 @@
+#!/usr/bin/python3 -I
+"""severance-raise owner|ask <enclave> [pid...]: raise an enclave's window.
+
+A process in an enclave that holds a click's xdg-activation token but does
+not own the window to raise (a tmux client switched on a click, inside a
+terminal that cannot be asked to raise itself) asks the login user's side
+to raise it. The enclave has no compositor IPC and never gets any; this is
+the one thing it may ask for, and only for its own windows
+(docs/enclave-user.md):
+
+  ask <name> <pid>...  as the enclave account (`severance raise`): sends
+                       the pid chain, nearest first, and the click's
+                       token (XDG_ACTIVATION_TOKEN) over <share>/raise;
+                       prints why on a refusal.
+  owner <name>         as the login user, in its graphical session: serves
+                       <share>/raise to the enclave account's uid only.
+
+THE OWNER TRUSTS NOTHING IT IS SENT. The enclave is named by the socket the
+request came in on, never by the request. A view is a candidate only when
+the compositor says it is the enclave's (security-context engine
+`severance`, instance-id the enclave), mapped, and its pid is owned by the
+enclave's account; of those, the one belonging to the nearest pid in the
+chain wins. The pids are the enclave's claim, so the worst a lying enclave
+can do is name another of its own windows. A pid drawing several windows
+is refused: which of them shows the switch cannot be told here.
+
+THE CLICK GATES IT: the raise is wayfire's xdg-activation/activate-view
+(wayfire-mods), which raises a view only with a live, unspent activation
+token and spends it. So a compromised enclave cannot pull its window over
+the user's at will, only after a click, once. There is deliberately NO
+fallback to plain focus-view: without the method, the raise is refused.
+
+Exit: 0 raised; 1 refused or unreachable (why, on stderr); 2 usage; 3 (the
+owner) no compositor IPC to raise with. Standard-library Python.
+"""
+
+import json
+import os
+import re
+import signal
+import socket
+import struct
+import sys
+
+METHOD = "xdg-activation/activate-view"
+MAX_PIDS = 64
+MAX_LINE = 4096
+TOKEN_RE = re.compile(r"[\x21-\x7e]{1,256}")
+NAME_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+TIMEOUT = 5
+
+
+def say(msg):
+    sys.stderr.write("severance-raise: %s\n" % msg)
+    sys.stderr.flush()
+
+
+def die(msg, rc=1):
+    say(msg)
+    raise SystemExit(rc)
+
+
+def share_of(enclave):
+    if not NAME_RE.fullmatch(enclave):
+        die("'%s' is not an enclave name (a DNS label)" % enclave, 2)
+    root = os.environ.get("SEVERANCE_SHARE_ROOT", "/run/severance")
+    return os.path.join(root, enclave)
+
+
+def read_line(conn):
+    buf = b""
+    while b"\n" not in buf:
+        chunk = conn.recv(MAX_LINE)
+        if not chunk:
+            break
+        buf += chunk
+        if len(buf) > MAX_LINE:
+            return None
+    line = buf.split(b"\n", 1)[0]
+    try:
+        msg = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return msg if isinstance(msg, dict) else None
+
+
+def send_line(conn, msg):
+    try:
+        conn.sendall(json.dumps(msg).encode() + b"\n")
+    except OSError:
+        pass
+
+
+# --- the compositor -----------------------------------------------------------
+class Wayfire:
+    """One connection, one request per call: a 4-byte NATIVE-order length
+    and a JSON body. Wayfire reports failure in the payload, so every
+    answer is read before it is believed."""
+
+    def __init__(self, path):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(TIMEOUT)
+        try:
+            self.s.connect(path)
+        except OSError as e:
+            self.s.close()
+            raise RuntimeError("cannot reach the compositor's IPC: %s"
+                               % e.strerror)
+
+    def call(self, method, data):
+        body = json.dumps({"method": method, "data": data}).encode()
+        try:
+            self.s.sendall(struct.pack("=i", len(body)) + body)
+            head = self._read(4)
+            buf = self._read(struct.unpack("=i", head)[0])
+        except OSError as e:
+            raise RuntimeError("the compositor's IPC failed: %s" % e)
+        try:
+            return json.loads(buf.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise RuntimeError("the compositor answered something that is "
+                               "not JSON")
+
+    def _read(self, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = self.s.recv(n - len(buf))
+            if not chunk:
+                raise RuntimeError("the compositor closed its IPC")
+            buf += chunk
+        return buf
+
+    def close(self):
+        self.s.close()
+
+
+def proc_uid(pid):
+    try:
+        return os.stat("/proc/%d" % pid).st_uid
+    except OSError:
+        return None
+
+
+def pick(views, enclave, uid, pids):
+    """The view to raise, or a refusal (None, why)."""
+    if not isinstance(views, list):
+        return None, "the compositor's view list is not a list"
+    mine = {}
+    for v in views:
+        if not isinstance(v, dict) or v.get("mapped") is not True:
+            continue
+        if v.get("role") == "desktop-environment":
+            continue
+        ctx = v.get("security-context")
+        if not isinstance(ctx, dict):
+            continue
+        if ctx.get("sandbox-engine") != "severance":
+            continue
+        if ctx.get("instance-id") != enclave:
+            continue
+        pid = v.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            continue
+        mine.setdefault(pid, []).append(v)
+    for pid in pids:
+        found = mine.get(pid, [])
+        if not found or proc_uid(pid) != uid:
+            continue
+        if len(found) > 1:
+            return None, ("process %d draws %d of enclave %s's windows, so "
+                          "which one to raise cannot be told"
+                          % (pid, len(found), enclave))
+        return found[0], None
+    return None, ("no window of enclave %s belongs to pids %s"
+                  % (enclave, " ".join(map(str, pids))))
+
+
+def raise_view(ipc_path, enclave, uid, pids, token):
+    try:
+        wf = Wayfire(ipc_path)
+    except RuntimeError as e:
+        return str(e)
+    try:
+        views = wf.call("window-rules/list-views", {})
+        if isinstance(views, dict) and "error" in views:
+            return "the compositor would not list its views: %s" % (
+                views["error"],)
+        view, why = pick(views, enclave, uid, pids)
+        if view is None:
+            return why
+        res = wf.call(METHOD, {"id": view["id"], "token": token})
+    except RuntimeError as e:
+        return str(e)
+    finally:
+        wf.close()
+    if isinstance(res, dict) and "error" in res:
+        if "code" not in res:
+            return ("the compositor refused %s: %s (a compositor without "
+                    "wayfire-mods' activation method cannot raise for an "
+                    "enclave)" % (METHOD, res["error"]))
+        return "the compositor refused the raise (%s): %s" % (
+            res["code"], res["error"])
+    return None
+
+
+# --- the login user's end -----------------------------------------------------
+def request(msg):
+    """Validate an enclave's request: (pids, token), or (None, why)."""
+    pids, token = msg.get("pids"), msg.get("token")
+    if not isinstance(pids, list) or not 0 < len(pids) <= MAX_PIDS:
+        return None, "a request needs 1 to %d pids" % MAX_PIDS
+    for p in pids:
+        if not isinstance(p, int) or isinstance(p, bool) or p <= 0:
+            return None, "a pid is a positive integer"
+    if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
+        return None, "the activation token is missing or malformed"
+    return (pids, token), None
+
+
+def peer_uid(conn):
+    creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                            struct.calcsize("3i"))
+    return struct.unpack("3i", creds)[1]
+
+
+def owner(enclave):
+    share = share_of(enclave)
+    ipc_path = os.environ.get("WAYFIRE_SOCKET")
+    if not ipc_path:
+        die("WAYFIRE_SOCKET is unset: no compositor IPC to raise with", 3)
+    if not os.access(share, os.W_OK):
+        die("%s is missing or not writable (is this the login user?)"
+            % share)
+    try:
+        uid = os.stat(os.path.join(share, "enclave")).st_uid
+    except OSError as e:
+        die("%s/enclave: %s (is the enclave provisioned?)"
+            % (share, e.strerror))
+    path = os.path.join(share, "raise")
+    try:
+        if (os.lstat(path).st_mode & 0o170000) != 0o140000:
+            die("%s exists and is not a socket; not touching it" % path)
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+
+    def stop(sig, frame):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        os.chmod(path, 0o666)    # the share dir (0710) and SO_PEERCRED gate
+        srv.listen(8)
+        print("ready: raise for enclave %s on %s" % (enclave, path),
+              flush=True)
+        while True:
+            conn, _ = srv.accept()
+            with conn:
+                serve_one(conn, ipc_path, enclave, uid)
+    finally:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def serve_one(conn, ipc_path, enclave, uid):
+    # One request at a time, each on a clock, so a client that stalls
+    # holds up only its own enclave's raises, and only briefly.
+    conn.settimeout(TIMEOUT)
+    try:
+        if peer_uid(conn) != uid:
+            send_line(conn, {"error": "only enclave %s's account may ask"
+                             % enclave})
+            return
+        msg = read_line(conn)
+    except OSError:
+        return
+    if msg is None:
+        send_line(conn, {"error": "not one JSON request line"})
+        return
+    req, why = request(msg)
+    if req is None:
+        send_line(conn, {"error": why})
+        return
+    why = raise_view(ipc_path, enclave, uid, *req)
+    if why:
+        say("enclave %s: %s" % (enclave, why))
+        send_line(conn, {"error": why})
+    else:
+        send_line(conn, {"ok": True})
+
+
+# --- the enclave's end --------------------------------------------------------
+def ask(enclave, args):
+    share = share_of(enclave)
+    pids = []
+    for a in args:
+        if not re.fullmatch(r"[0-9]{1,10}", a) or int(a) <= 0:
+            die("not a pid: '%s'" % a, 2)
+        pids.append(int(a))
+    if not pids:
+        die("no pids to find the window by", 2)
+    if len(pids) > MAX_PIDS:
+        die("more than %d pids" % MAX_PIDS, 2)
+    token = os.environ.get("XDG_ACTIVATION_TOKEN", "")
+    if not TOKEN_RE.fullmatch(token):
+        die("XDG_ACTIVATION_TOKEN is unset or malformed: a raise needs the "
+            "click's activation token", 2)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3 * TIMEOUT)
+    try:
+        s.connect(os.path.join(share, "raise"))
+    except OSError as e:
+        die("the raise service for enclave %s is not running (%s)"
+            % (enclave, e.strerror))
+    try:
+        s.sendall(json.dumps({"pids": pids, "token": token}).encode()
+                  + b"\n")
+        reply = read_line(s)
+    except OSError as e:
+        die("the raise service failed: %s" % e)
+    if reply is None:
+        die("the raise service gave no answer")
+    if reply.get("ok") is True:
+        return
+    die(str(reply.get("error", "refused"))[:512])
+
+
+def main(argv):
+    if len(argv) < 3 or argv[1] not in ("owner", "ask") or (
+            argv[1] == "owner" and len(argv) != 3):
+        die("usage: severance-raise owner <enclave> | "
+            "ask <enclave> <pid>...", 2)
+    if argv[1] == "owner":
+        owner(argv[2])
+    else:
+        ask(argv[2], argv[3:])
+
+
+if __name__ == "__main__":
+    main(sys.argv)

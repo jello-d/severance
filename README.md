@@ -52,6 +52,12 @@ decision.
   your notification daemon with the ENCLAVE's name as the app name, and a
   click comes back, with an activation token so the app can raise its own
   window.
+- **Raises an enclave's own window on a click** for a process that holds
+  the click's activation token but does not own the window (a tmux client
+  inside a terminal): `severance raise <pid>...`, run in the enclave, asks
+  your session to raise the enclave window of the nearest pid, through the
+  compositor's token-gated activation. Only that enclave's windows, only
+  with a fresh click.
 - **`work`** enters an enclave as its account (`sudo -iu`, a real prompt),
   bringing the enclave's environment, or runs one command there. With no
   terminal it asks through polkit, one prompt per launch.
@@ -202,6 +208,12 @@ claim.
   is the whole interface: a drop-in in `app-severance-.service.d/` reaches
   every enclave app and one in `app-severance-<id>@.service.d/` one app, and
   the cgroup tree shows what runs. severance applies no policy of its own.
+- `severance raise <pid>...`, run AS an enclave account: raise the
+  enclave's window belonging to the nearest of the pids (a process chain,
+  nearest first), spending the click's `XDG_ACTIVATION_TOKEN`. Exit **0**
+  raised; **1** refused or the raise service unreachable, why on stderr;
+  **2** usage, no token, or not in an enclave. It names no enclave: it is
+  the calling process's.
 - **The relay marker**: every notification relayed out of an enclave has
   the ENCLAVE's name as its app name, the originating app's name at the
   front of the summary ("Slack: ..."), and the hint `x-severance-enclave`.
@@ -242,6 +254,11 @@ because it changes something severance does not own:
 - **WirePlumber** must load `share/wireplumber` (the access script and its
   fragment) in the login user's session. Without it a tagged client is
   granted nothing: it fails closed.
+- **For `severance raise`**, the compositor must serve
+  `xdg-activation/activate-view` on its IPC (wayfire-mods), which raises a
+  view only with a live, unspent activation token, and the session must
+  carry `WAYFIRE_SOCKET`. Without the method a raise is refused; there is
+  no fallback to an ungated focus.
 - **A polkit authentication agent** in the session, for `work run` with no
   terminal.
 - **Which portal backend serves which interface** (`portals.conf`) is a
