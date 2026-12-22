@@ -206,7 +206,8 @@ is not open (no owner session holds it) or its service is not running.
 .BI "enclave apps " name
 As the enclave's owner, list the enclave's OWN application menu, derived
 from the entries installed for it (the system's and the account's own),
-one per line, TAB-separated: desktop file id, name, icon. Exit 1 when its
+one per line, TAB-separated: desktop file id, name, icon, generic name,
+keywords, categories (columns are only ever appended). Exit 1 when its
 launch service is not reachable.
 .TP
 .BI "enclave launch " "name id"

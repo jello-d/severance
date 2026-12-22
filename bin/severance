@@ -77,7 +77,8 @@ spelling fails loud rather than being quietly aliased:
                              runs <cmd> in place, WAYLAND_SOCKET set; exit
                              1 = the display is not open or not reachable
   enclave apps <name>        one app per line, TAB-separated: desktop id,
-                             name, icon (may be empty); exit 1 = the
+                             name, icon, generic name, keywords,
+                             categories (columns only appended); exit 1 = the
                              enclave's launch service is not reachable
   enclave launch <name> <id> exit 0 = started; 1 = refused (not in the
                              menu, too many launches) or unreachable; 2 =

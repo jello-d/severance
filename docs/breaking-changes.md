@@ -659,7 +659,10 @@ ADDITIONS, recorded because an integrator's menu wires them:
     severance enclave launch <enclave> <id>   start one, no prompt
 
 `apps` prints one app per line, TAB-separated: desktop file id, name,
-icon (may be empty); exit 1 when the enclave's launch service is not
+icon, generic name, keywords, categories (all but id and name may be
+empty; keywords and categories `;`-separated, as in a desktop entry), so
+a launcher can match them as it matches its own. Columns are only ever
+appended. Exit 1 when the enclave's launch service is not
 reachable. `launch` exits 0 started, 1 refused (an id not in that menu,
 or more than 5 launches in 10 seconds) or unreachable, 2 usage; a set
 XDG_ACTIVATION_TOKEN goes to the app.

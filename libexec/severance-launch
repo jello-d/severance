@@ -14,7 +14,10 @@ no URL. `work run` (a prompt) stays the way to run anything else.
                     launch to the login user's uid only.
   list <name>       as the login user (`severance enclave apps`): the
                     enclave's menu, one app per line, TAB-separated: id,
-                    name, icon (may be empty).
+                    name, icon, generic name, keywords, categories (any
+                    but the first two may be empty; the last two are
+                    `;`-separated, as in a desktop entry). Enough for a
+                    launcher to match and show them as it does its own.
   ask <name> <id>   as the login user (`severance enclave launch`): start
                     that app; XDG_ACTIVATION_TOKEN, when set, goes to the
                     app so its first window may take focus.
@@ -54,6 +57,8 @@ LAUNCH_WINDOW = 10.0
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.desktop")
 TOKEN_RE = re.compile(r"[\x21-\x7e]{1,256}")
 NAME_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+# `enclave apps` columns, in order. Only ever APPENDED (README).
+COLUMNS = ("id", "name", "icon", "generic", "keywords", "categories")
 
 
 def say(msg):
@@ -121,7 +126,10 @@ def menu(dai):
             if a.should_show() and a.get_id():
                 icon = a.get_icon()
                 apps.append({"id": a.get_id(), "name": a.get_name() or "",
-                             "icon": icon.to_string() if icon else ""})
+                             "icon": icon.to_string() if icon else "",
+                             "generic": a.get_generic_name() or "",
+                             "keywords": ";".join(a.get_keywords() or []),
+                             "categories": a.get_categories() or ""})
     apps.sort(key=lambda a: (a["name"].lower(), a["id"]))
     return apps
 
@@ -311,7 +319,7 @@ def main(argv):
         for a in apps:
             if isinstance(a, dict):
                 print("\t".join(clean(a.get(k, ""))
-                                for k in ("id", "name", "icon")))
+                                for k in COLUMNS))
     else:
         if not ID_RE.fullmatch(argv[3]):
             die("'%s' is not an application id (name.desktop)" % argv[3], 2)

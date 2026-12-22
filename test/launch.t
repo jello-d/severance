@@ -54,7 +54,8 @@ entry() {   # <file> <Name> [extra line...]
     echo "Exec=$T/app %U --flag"
     for _l in "$@"; do echo "$_l"; done; } > "$_f"
 }
-entry marker.desktop Marker Icon=marker-icon
+entry marker.desktop Marker Icon=marker-icon "GenericName=Mark Tool" \
+  "Keywords=mark;tool;" "Categories=Utility;"
 entry zeta.desktop Alpha
 entry my-app.desktop "My App"
 entry hidden.desktop Hidden NoDisplay=true
@@ -127,9 +128,11 @@ serve
 own list acme
 [ "$rc" = 0 ] || fail "list: exit $rc: $out"
 _tab=$(printf '\t')
-want="zeta.desktop${_tab}Alpha${_tab}
-marker.desktop${_tab}Marker${_tab}marker-icon
-my-app.desktop${_tab}My App${_tab}"
+_e="${_tab}${_tab}${_tab}"   # no generic name, keywords or categories
+want="zeta.desktop${_tab}Alpha${_tab}$_e
+marker.desktop${_tab}Marker${_tab}marker-icon${_tab}Mark Tool${_tab}mark;tool\
+${_tab}Utility;
+my-app.desktop${_tab}My App${_tab}$_e"
 [ "$out" = "$want" ] || fail "the menu is
 $out
 want (by name; no NoDisplay, Hidden or another desktop's entry)
