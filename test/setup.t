@@ -59,6 +59,7 @@ for _f in bin/severance bin/work lib/enclave_lib \
           share/units/severance-display-enclave@.service \
           libexec/severance-pulse share/units/severance-pulse@.service \
           libexec/severance-raise share/units/severance-raise@.service \
+          libexec/severance-launch share/units/severance-launch@.service \
           share/wireplumber/wireplumber.conf.d/50-severance-access.conf; do
   [ -e "$PAY/$_f" ] || fail "payload is missing $_f"
 done

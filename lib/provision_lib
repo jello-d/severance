@@ -46,11 +46,15 @@ sev_enclave() {
     provision) _pv_provision "$@" ;;
     check)     _pv_check "$@" ;;
     display-client) _pv_display_client "$@" ;;
+    apps) _pv_launch list "$@" ;;
+    launch) _pv_launch ask "$@" ;;
     *) echo "usage: severance enclave add <name> owner=<user> [key=val ...]" \
          >&2
        echo "       severance enclave provision|check [name ...]" >&2
        echo "       severance enclave display-client <name> <cmd> [arg ...]" \
          >&2
+       echo "       severance enclave apps <name>" >&2
+       echo "       severance enclave launch <name> <app id>" >&2
        return 2 ;;
   esac
 }
@@ -136,7 +140,8 @@ severance-raise@.service:owner
 severance-notify-enclave@.service:enclave
 severance-tray@.service:enclave
 severance-display-enclave@.service:enclave
-severance-pulse@.service:enclave"
+severance-pulse@.service:enclave
+severance-launch@.service:enclave"
 # RETIRED user units, same shape: provision stops, disables and removes them,
 # check fails while one remains, forget disables them too.
 _PV_RETIRED_USER_UNITS="severance-runtime@.service:enclave"
@@ -416,6 +421,7 @@ _pv_check() {   # [name...]
     _pv_check_user_units
     _pv_check_display
     _pv_check_pulse
+    _pv_check_launch
     _pv_check_repos
   done
   return "$REPORT_RC"
@@ -727,8 +733,9 @@ _pv_account_gone() {
 _pv_unshare() {
   _pv_do rm -f "$TMPFILES_DIR/severance-$EN_NAME.conf"
   [ -d "$EN_SHARE" ] || return 0
-  _pv_do rm -f "$EN_SOCK_AUDIO" "$EN_SHARE/relay" "$EN_SOCK_VIDEO" \
-    "$EN_SOCK_VIDEO.lock" "$EN_SOCK_TRAY" "$EN_SHARE/enclave/display"
+  _pv_do rm -f "$EN_SOCK_AUDIO" "$EN_SHARE/relay" "$EN_SHARE/raise" \
+    "$EN_SOCK_VIDEO" "$EN_SOCK_VIDEO.lock" "$EN_SOCK_TRAY" \
+    "$EN_SHARE/enclave/display" "$EN_SHARE/enclave/launch"
   if [ -d "$EN_SHARE/enclave" ]; then
     _pv_do rmdir "$EN_SHARE/enclave" ||
       echo "  $EN_SHARE/enclave not empty; left" >&2
@@ -964,6 +971,33 @@ _pv_display_client() {   # <name> <cmd> [arg...]
   _pv_n=$1; shift
   exec "${SEVERANCE_SELF%/bin/*}/libexec/severance-display" client \
     "$_pv_n" "$@"
+}
+
+# `severance enclave apps <name>` and `enclave launch <name> <id>`, as the
+# owner: the enclave's own menu, and a launch from it with no prompt
+# (libexec/severance-launch; the enclave decides what an id runs).
+_pv_launch() {   # list|ask <name> [id]
+  _pv_lm=$1; shift
+  case $_pv_lm:$# in
+    list:1|ask:2) ;;
+    *) echo "usage: severance enclave apps <name>" >&2
+       echo "       severance enclave launch <name> <app id>" >&2
+       return 2 ;;
+  esac
+  en_load "$1" || return 1
+  exec "${SEVERANCE_SELF%/bin/*}/libexec/severance-launch" "$_pv_lm" "$@"
+}
+
+# The launch handoff, served BY the enclave (severance-launch@).
+_pv_check_launch() {
+  _pv_ls=$(stat -c '%F %u' "$EN_SHARE/enclave/launch" 2>/dev/null) ||
+    _pv_ls=missing
+  if [ "$_pv_ls" = "socket $EN_UID" ]; then
+    _ok "launch service served ($EN_SHARE/enclave/launch)"
+  else
+    _bad "launch handoff is '$_pv_ls', want the account's socket (is" \
+      "severance-launch@$EN_NAME running?)"
+  fi
 }
 
 _pv_check_user_units() {

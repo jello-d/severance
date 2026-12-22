@@ -112,6 +112,7 @@ Instead each enclave gets its own directory of narrowed sockets:
         enclave/                       <account>:<login-user's group> 2710
             tray-bus  the enclave's filtered tray bus (served BY the enclave)
             display   the display handoff (served BY the enclave)
+            launch    the app launcher (served BY the enclave)
 
 The display socket itself is NOT here: it is the enclave's own, below.
 
@@ -285,6 +286,26 @@ refused. The raise itself is the compositor's token-gated
 compromised enclave cannot pull its window over the user's at will. No
 fallback to an ungated focus. BUILT and tested against a fake compositor
 (test/raise.t); the method is wayfire-mods'.
+
+LAUNCH. The login user's menu starts an enclave's apps with NO prompt, and
+that is safe only because nothing of the caller's choosing crosses. A
+prompt there proves nothing anyway: anything running as the login user can
+synthesise input and rewrite the menu's own entries, so no signal on that
+side can tell a human's click from a program's. So the crossing is made
+HARMLESS instead. The request is an application id and nothing else; the
+enclave's own service (`severance-launch@<enclave>`, libexec/
+severance-launch, in its lingering manager) serves `enclave/launch` to the
+login user's uid only, resolves the id against ITS OWN entries (GLib's
+desktop-entry rules: the system's data dirs and the account's own, shown
+as a desktop would show them), and starts it with `gio launch`, which
+drops the entry's file and URL field codes, as
+`app-severance-<id>@<random>.service` in app.slice. An id not in that
+menu is refused, so the menu (`severance enclave apps`) and what can be
+launched never disagree, and an app installed only in the login user's
+home is not offered, since the enclave could not run it. At most 5
+launches in 10 seconds. The worst a hostile process on the login user's
+side can do is open one of the enclave's own apps; `work run`, which takes
+any command, keeps its prompt.
 
 No URL relay: an enclave runs its own browser, so a link opened inside it
 opens there, which is where work links belong. (An earlier draft had one,

@@ -1,0 +1,24 @@
+# Managed by severance (docs/enclave-user.md). A USER unit: the enclave's
+# LAUNCH SERVICE (libexec/severance-launch serve), in the enclave
+# account's lingering user manager. It starts one of the enclave's OWN
+# apps, by application id and with no arguments, when the login user's
+# menu asks, so a menu launch needs no prompt and carries nothing of the
+# caller's. The instance name is the enclave. Rendered by `severance
+# enclave provision` into /etc/systemd/user, root-owned, enabled globally;
+# the ExecCondition lets only the account whose SEVERANCE_ENCLAVE (its
+# environment.d) names this instance run it.
+[Unit]
+Description=severance: the app launcher of enclave %i
+
+[Service]
+# Session plumbing, not an app: session.slice. Never background.slice,
+# whose lower CPU weight would starve the display and audio under load.
+Slice=session.slice
+ExecCondition=/bin/sh -c 'test "$SEVERANCE_ENCLAVE" = "%i"'
+ExecStart=@LIBEXEC@/severance-launch serve %i
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=default.target

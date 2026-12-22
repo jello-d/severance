@@ -180,8 +180,9 @@ and
 groups, subordinate id ranges, its
 .IR environment.d ,
 linger, the share dir, the docker unit, and the user units for the
-display's two ends, the pulse relay, the relays and the raise; a retired
-user unit is stopped, disabled and removed. Idempotent. Run as root.
+display's two ends, the pulse relay, the relays, the raise and the
+launcher; a retired user unit is stopped, disabled and removed.
+Idempotent. Run as root.
 .TP
 .BI "enclave check" " [name...]"
 Audit enclaves; non-zero on drift. With
@@ -201,6 +202,20 @@ owner cannot otherwise reach, so a probe such as
 .B wayland-info
 sees exactly what the enclave's apps are offered. Exit 1 when the display
 is not open (no owner session holds it) or its service is not running.
+.TP
+.BI "enclave apps " name
+As the enclave's owner, list the enclave's OWN application menu, derived
+from the entries installed for it (the system's and the account's own),
+one per line, TAB-separated: desktop file id, name, icon. Exit 1 when its
+launch service is not reachable.
+.TP
+.BI "enclave launch " "name id"
+As the enclave's owner, start one app from that menu, with no prompt: only
+the id crosses, and the enclave runs its own entry with no arguments, as
+.BI app-severance- id @ random .service .
+.B XDG_ACTIVATION_TOKEN
+is passed on when set. Exit 1 when refused (not in the menu, more than 5
+launches in 10 seconds) or unreachable.
 .PP
 The root-run
 .B enclave

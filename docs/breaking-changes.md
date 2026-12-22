@@ -20,7 +20,8 @@ spelling is live.
 > as "warn, then proceed", so a stale caller of a retired verb fails closed.
 > The latest retirement, the whole group model, is entry 24. Entries 25
 > and 26 give the enclave its own display and pulse sockets in its runtime
-> dir; 27 adds `severance raise`.
+> dir; 27 adds `severance raise`, 28 `enclave apps` and `enclave
+> launch`.
 
 ## 1. `severance context` is retired
 
@@ -649,3 +650,25 @@ end, which provision installs and enables) and a compositor serving the
 token-gated `xdg-activation/activate-view` on its IPC (wayfire-mods), with
 `WAYFIRE_SOCKET` in the session. Without that method a raise is refused,
 never done ungated.
+
+## 28. `severance enclave apps` and `enclave launch`, new contracts
+
+ADDITIONS, recorded because an integrator's menu wires them:
+
+    severance enclave apps <enclave>          the enclave's own menu
+    severance enclave launch <enclave> <id>   start one, no prompt
+
+`apps` prints one app per line, TAB-separated: desktop file id, name,
+icon (may be empty); exit 1 when the enclave's launch service is not
+reachable. `launch` exits 0 started, 1 refused (an id not in that menu,
+or more than 5 launches in 10 seconds) or unreachable, 2 usage; a set
+XDG_ACTIVATION_TOKEN goes to the app.
+
+A menu built from these needs no prompt, where one built from the login
+user's own entries and `work run` needs one per launch: only an id
+crosses and the enclave runs its own entry, with no arguments. Its list
+is the ENCLAVE's (system apps and the account's own), not the login
+user's. `work run` is unchanged and still the way to run anything else.
+
+New user unit `severance-launch@<enclave>`, the enclave's end, installed
+and enabled by provision; `enclave check` asserts its socket is served.

@@ -1,0 +1,326 @@
+#!/usr/bin/python3 -I
+"""severance-launch serve|list|ask <enclave> [id]: start an enclave's app.
+
+The login user's menu starts an enclave app WITHOUT a prompt, and that is
+safe only because nothing of the caller's choosing crosses: the request is
+an application id and nothing else. The ENCLAVE decides what the id means,
+from its own application entries, and starts it with no arguments
+(docs/enclave-user.md). So a process on the login user's side can do
+exactly what a click on the menu does, and no more: no command, no file,
+no URL. `work run` (a prompt) stays the way to run anything else.
+
+  serve <name>      as the enclave account, in its lingering manager
+                    (severance-launch@<name>): serves <share>/enclave/
+                    launch to the login user's uid only.
+  list <name>       as the login user (`severance enclave apps`): the
+                    enclave's menu, one app per line, TAB-separated: id,
+                    name, icon (may be empty).
+  ask <name> <id>   as the login user (`severance enclave launch`): start
+                    that app; XDG_ACTIVATION_TOKEN, when set, goes to the
+                    app so its first window may take focus.
+
+THE LIST IS DERIVED, never kept: the entries the enclave's own data dirs
+hold (the system's, so whatever is installed for everyone shows in both
+menus, and the account's own), as its desktop would show them (no
+NoDisplay, Hidden or another desktop's OnlyShowIn). An id not in that list
+is refused, so the menu and what can be launched never disagree.
+
+EACH APP IS A UNIT of the enclave's manager, named as `work run` names one,
+`app-severance-<id>@<random>.service` in app.slice (README, machine
+interface), started by `gio launch` on the entry, which applies the
+entry's own Exec rules and drops its file and URL field codes. At most
+LAUNCH_BURST launches per LAUNCH_WINDOW seconds: past that a request is
+refused, so a caller that loops can annoy only briefly.
+
+Exit: 0 done; 1 refused or unreachable (why, on stderr); 2 usage.
+"""
+
+import json
+import os
+import re
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+import warnings
+
+MAX_LINE = 4096
+MAX_REPLY = 1 << 20
+TIMEOUT = 15
+LAUNCH_BURST = 5
+LAUNCH_WINDOW = 10.0
+ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.desktop")
+TOKEN_RE = re.compile(r"[\x21-\x7e]{1,256}")
+NAME_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def say(msg):
+    sys.stderr.write("severance-launch: %s\n" % msg)
+    sys.stderr.flush()
+
+
+def die(msg, rc=1):
+    say(msg)
+    raise SystemExit(rc)
+
+
+def share_of(enclave):
+    if not NAME_RE.fullmatch(enclave):
+        die("'%s' is not an enclave name (a DNS label)" % enclave, 2)
+    root = os.environ.get("SEVERANCE_SHARE_ROOT", "/run/severance")
+    return os.path.join(root, enclave)
+
+
+def read_line(conn, limit):
+    buf = b""
+    while b"\n" not in buf:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+        if len(buf) > limit:
+            return None
+    try:
+        msg = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return msg if isinstance(msg, dict) else None
+
+
+def send_line(conn, msg):
+    try:
+        conn.sendall(json.dumps(msg).encode() + b"\n")
+    except OSError:
+        pass
+
+
+# --- the enclave's end --------------------------------------------------------
+def desktop_app_info():
+    """GLib's desktop-entry reader: the spec's id rules, data-dir order and
+    show rules, rather than a second implementation of them."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        import gi
+        gi.require_version("Gio", "2.0")
+        try:
+            gi.require_version("GioUnix", "2.0")
+            from gi.repository import GioUnix
+            return GioUnix.DesktopAppInfo
+        except (ValueError, ImportError):
+            from gi.repository import Gio
+            return Gio.DesktopAppInfo
+
+
+def menu(dai):
+    apps = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for a in dai.get_all():
+            if a.should_show() and a.get_id():
+                icon = a.get_icon()
+                apps.append({"id": a.get_id(), "name": a.get_name() or "",
+                             "icon": icon.to_string() if icon else ""})
+    apps.sort(key=lambda a: (a["name"].lower(), a["id"]))
+    return apps
+
+
+def lookup(dai, app_id):
+    if not isinstance(app_id, str) or not ID_RE.fullmatch(app_id):
+        return None, "not an application id"
+    # PyGObject raises TypeError where GLib returns NULL: no such entry,
+    # or one marked Hidden.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            info = dai.new(app_id)
+        except TypeError:
+            info = None
+    if info is None or not info.should_show():
+        return None, "no app %s in this enclave's menu" % app_id
+    return info, None
+
+
+def unit_name(app_id):
+    base = app_id[:-len(".desktop")]
+    esc = subprocess.run(["systemd-escape", "--", base], text=True,
+                         capture_output=True)
+    if esc.returncode != 0 or not esc.stdout.strip():
+        return None
+    return "app-severance-%s@%s.service" % (esc.stdout.strip(),
+                                            os.urandom(4).hex())
+
+
+def start(enclave, info, app_id, token):
+    unit = unit_name(app_id)
+    if unit is None:
+        return "could not name a unit for %s" % app_id
+    argv = ["systemd-run", "--user", "--quiet", "--collect",
+            "--unit=" + unit, "--slice=app.slice",
+            "--property=ExitType=cgroup",
+            "--property=Description=severance: %s in enclave %s"
+            % (app_id[:-len(".desktop")], enclave)]
+    if token:
+        argv.append("--setenv=XDG_ACTIVATION_TOKEN=" + token)
+    argv += ["--", "gio", "launch", info.get_filename()]
+    try:
+        r = subprocess.run(argv, text=True, capture_output=True,
+                           timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "systemd-run failed: %s" % e
+    if r.returncode != 0:
+        return "systemd-run exited %d: %s" % (r.returncode,
+                                              r.stderr.strip()[:400])
+    return None
+
+
+class Server:
+    def __init__(self, enclave):
+        share = share_of(enclave)
+        hdir = os.path.join(share, "enclave")
+        try:
+            self.owner = os.stat(share).st_uid
+            mine = os.stat(hdir).st_uid
+        except OSError as e:
+            die("%s: %s (is the enclave provisioned?)" % (hdir, e.strerror))
+        if mine != os.getuid():
+            die("%s is not this account's (is this enclave %s's account?)"
+                % (hdir, enclave))
+        self.enclave = enclave
+        self.path = os.path.join(hdir, "launch")
+        self.dai = desktop_app_info()
+        self.recent = []
+
+    def run(self):
+        try:
+            if (os.lstat(self.path).st_mode & 0o170000) != 0o140000:
+                die("%s exists and is not a socket; not touching it"
+                    % self.path)
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(self.path)
+
+        def stop(sig, frame):
+            raise SystemExit(0)
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        try:
+            # 0660 in the setgid dir: the login user's group, nobody else.
+            os.chmod(self.path, 0o660)
+            srv.listen(8)
+            print("ready: launch for enclave %s on %s"
+                  % (self.enclave, self.path), flush=True)
+            while True:
+                conn, _ = srv.accept()
+                with conn:
+                    conn.settimeout(TIMEOUT)
+                    try:
+                        self.one(conn)
+                    except OSError:
+                        pass
+                    except Exception as e:   # one request, not the service
+                        say("enclave %s: a request failed: %r"
+                            % (self.enclave, e))
+                        send_line(conn, {"error": "the request failed"})
+        finally:
+            try:
+                os.unlink(self.path)
+            except FileNotFoundError:
+                pass
+
+    def one(self, conn):
+        creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                struct.calcsize("3i"))
+        if struct.unpack("3i", creds)[1] != self.owner:
+            send_line(conn, {"error": "only the login user of enclave %s "
+                             "may ask" % self.enclave})
+            return
+        msg = read_line(conn, MAX_LINE)
+        if msg is None:
+            send_line(conn, {"error": "not one JSON request line"})
+        elif msg.get("op") == "list":
+            send_line(conn, {"apps": menu(self.dai)})
+        elif msg.get("op") == "launch":
+            why = self.launch(msg)
+            if why:
+                say("enclave %s: %s" % (self.enclave, why))
+                send_line(conn, {"error": why})
+            else:
+                send_line(conn, {"ok": True})
+        else:
+            send_line(conn, {"error": "unknown request"})
+
+    def launch(self, msg):
+        token = msg.get("token")
+        if token is not None and (not isinstance(token, str)
+                                  or not TOKEN_RE.fullmatch(token)):
+            return "the activation token is malformed"
+        info, why = lookup(self.dai, msg.get("id"))
+        if info is None:
+            return why
+        now = time.monotonic()
+        self.recent = [t for t in self.recent if now - t < LAUNCH_WINDOW]
+        if len(self.recent) >= LAUNCH_BURST:
+            return ("more than %d launches in %d seconds; wait"
+                    % (LAUNCH_BURST, LAUNCH_WINDOW))
+        self.recent.append(now)
+        return start(self.enclave, info, msg["id"], token)
+
+
+# --- the login user's end -----------------------------------------------------
+def request(enclave, msg):
+    path = os.path.join(share_of(enclave), "enclave", "launch")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2 * TIMEOUT)
+    try:
+        s.connect(path)
+    except OSError as e:
+        die("the launch service of enclave %s is not running (%s)"
+            % (enclave, e.strerror))
+    try:
+        s.sendall(json.dumps(msg).encode() + b"\n")
+        reply = read_line(s, MAX_REPLY)
+    except OSError as e:
+        die("the launch service failed: %s" % e)
+    if reply is None:
+        die("the launch service gave no answer")
+    if "error" in reply:
+        die(str(reply["error"])[:512])
+    return reply
+
+
+def clean(field):
+    return re.sub(r"[\t\n\r\x00-\x1f]", " ", str(field))
+
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else ""
+    want = {"serve": 3, "list": 3, "ask": 4}.get(mode)
+    if want is None or len(argv) != want:
+        die("usage: severance-launch serve <enclave> | list <enclave> | "
+            "ask <enclave> <app id>", 2)
+    if mode == "serve":
+        Server(argv[2]).run()
+    elif mode == "list":
+        apps = request(argv[2], {"op": "list"}).get("apps")
+        if not isinstance(apps, list):
+            die("the launch service sent no app list")
+        for a in apps:
+            if isinstance(a, dict):
+                print("\t".join(clean(a.get(k, ""))
+                                for k in ("id", "name", "icon")))
+    else:
+        if not ID_RE.fullmatch(argv[3]):
+            die("'%s' is not an application id (name.desktop)" % argv[3], 2)
+        msg = {"op": "launch", "id": argv[3]}
+        token = os.environ.get("XDG_ACTIVATION_TOKEN", "")
+        if TOKEN_RE.fullmatch(token):
+            msg["token"] = token
+        request(argv[2], msg)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

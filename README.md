@@ -58,6 +58,13 @@ decision.
   your session to raise the enclave window of the nearest pid, through the
   compositor's token-gated activation. Only that enclave's windows, only
   with a fresh click.
+- **Launches the enclave's own apps from your menu, with no prompt**:
+  `severance enclave apps <enclave>` lists what is installed FOR the
+  enclave (the system's apps and the account's own), and `severance
+  enclave launch <enclave> <id>` starts one. Only an id crosses; the
+  enclave decides what it runs and passes no arguments, so a process on
+  your side can do no more than a click on the menu. Anything else still
+  goes through `work run`, with its prompt.
 - **`work`** enters an enclave as its account (`sudo -iu`, a real prompt),
   bringing the enclave's environment, or runs one command there. With no
   terminal it asks through polkit, one prompt per launch.
@@ -214,6 +221,14 @@ claim.
   raised; **1** refused or the raise service unreachable, why on stderr;
   **2** usage, no token, or not in an enclave. It names no enclave: it is
   the calling process's.
+- `severance enclave apps <enclave>`, as the login user: the enclave's
+  menu, one app per line, TAB-separated: desktop file id, name, icon
+  (empty when it has none). Exit **1** when the enclave's launch service
+  is not reachable. `severance enclave launch <enclave> <id>`: start that
+  app in the enclave, as `app-severance-<id>@<random>.service` like `work
+  run`'s. Exit **0** started; **1** refused (not in the menu, or more than
+  5 launches in 10 seconds) or unreachable, why on stderr; **2** usage. A
+  set `XDG_ACTIVATION_TOKEN` is passed to the app, for its first window.
 - **The relay marker**: every notification relayed out of an enclave has
   the ENCLAVE's name as its app name, the originating app's name at the
   front of the summary ("Slack: ..."), and the hint `x-severance-enclave`.

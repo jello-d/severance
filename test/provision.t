@@ -227,8 +227,9 @@ want "$T/userunits/severance-display@.service" \
 want "dry-run: systemctl --global enable severance-display@newe.service" \
   "the enclave's display unit is not enabled"
 # The relay: the owner's end and the enclave's end, both enabled; and
-# the owner's raise.
-for u in severance-notify-owner severance-notify-enclave severance-raise; do
+# the owner's raise and the enclave's launch service.
+for u in severance-notify-owner severance-notify-enclave severance-raise \
+  severance-launch; do
   want "$T/userunits/$u@.service" "the $u template is not installed"
   want "dry-run: systemctl --global enable $u@newe.service" \
     "the $u unit is not enabled"
@@ -304,7 +305,7 @@ for _uu in $_uus; do
       grep '^Slice=' || echo none)"
   _nslice=$((_nslice + 1))
 done
-[ "$_nslice" = 7 ] || fail "$_nslice user units checked for the slice, want 7"
+[ "$_nslice" = 8 ] || fail "$_nslice user units checked for the slice, want 8"
 # Two lines: the owner-served dir, and the enclave-served one inside it
 # (setgid, group = the owner's primary gid, 1000 in the stub).
 [ "$(render acme _pv_render_share)" = \
@@ -425,6 +426,24 @@ ln -s /run/severance/acme/wayland-0 "$RU/990/wayland-0"
 case $(displayck) in *"[FAIL]"*"retired runtime link"*) ;;
   *) fail "the retired runtime link was not failed: $(displayck)" ;; esac
 
+# The launch handoff: served, and by the account.
+launchck() {
+  SEVERANCE_SHARE_ROOT=$SR; export SEVERANCE_SHARE_ROOT
+  _o=$PATH; PATH="$T/idbin:$PATH"
+  render acme _pv_check_launch
+  PATH=$_o; unset SEVERANCE_SHARE_ROOT
+}
+case $(launchck) in *"[FAIL]"*"launch handoff is 'missing'"*) ;;
+  *) fail "a missing launch handoff was not failed: $(launchck)" ;; esac
+mksock "$SR/acme/enclave/launch"
+case $(launchck) in *"[OK]"*"launch service served"*) ;;
+  *) fail "a served launch handoff was not accepted: $(launchck)" ;; esac
+export STAT_AS=1234
+case $(launchck) in *"[FAIL]"*"launch handoff is 'socket 1234'"*) ;;
+  *) fail "a launch handoff served by another uid passed: $(launchck)" ;;
+esac
+unset STAT_AS
+
 # THE CODE IS PART OF THE RENDER: its last line is the hash of the program
 # the unit runs, so new code is a changed unit.
 _sum=$(sha256sum < "$HERE/libexec/severance-tray"); _sum=${_sum%% *}
@@ -539,8 +558,8 @@ DRY=1; out=$(fgt acme) || fail "forget (dry) failed: $out"
 # Every socket that lives there goes, the PipeWire one (the integrator's,
 # in severance's dir) and the enclave-served tray bus included, then both
 # directories: a leftover makes the rmdir fail and the dir outlive forget.
-for f in pulse relay pipewire-0 pipewire-0.lock enclave/tray-bus \
-  enclave/display; do
+for f in pulse relay raise pipewire-0 pipewire-0.lock enclave/tray-bus \
+  enclave/display enclave/launch; do
   printf '%s\n' "$out" | grep -q "^dry-run: rm -f .*$T/run/acme/$f" ||
     fail "forget does not remove $f from the share dir"
 done
@@ -555,7 +574,7 @@ want "dry-run: chown -R root:root $HR/alice-acme.retired-" \
 want "dry-run: userdel alice-acme" "the account is not removed"
 for u in severance-display severance-notify-owner severance-notify-enclave \
   severance-tray severance-display-enclave severance-pulse severance-raise \
-  severance-runtime
+  severance-launch severance-runtime
 do
   want "dry-run: systemctl --global disable $u@acme.service" \
     "forget leaves $u enabled"

@@ -47,6 +47,9 @@ usage: severance <command> [args]
                              as the owner: run <cmd> as a client of the
                              enclave's display (WAYLAND_SOCKET), so a probe
                              sees exactly what its apps are offered
+  enclave apps <name>        as the owner: the enclave's OWN app menu
+  enclave launch <name> <id> as the owner: start one of those apps by id,
+                             with no prompt and no arguments
   forget <enclave> [--purge] retire an enclave (as root): the account goes,
                              its home is KEPT root-owned as .retired-<stamp>;
                              --purge deletes the home and the record
@@ -73,6 +76,13 @@ spelling fails loud rather than being quietly aliased:
   enclave display-client <name> <cmd> [arg..]
                              runs <cmd> in place, WAYLAND_SOCKET set; exit
                              1 = the display is not open or not reachable
+  enclave apps <name>        one app per line, TAB-separated: desktop id,
+                             name, icon (may be empty); exit 1 = the
+                             enclave's launch service is not reachable
+  enclave launch <name> <id> exit 0 = started; 1 = refused (not in the
+                             menu, too many launches) or unreachable; 2 =
+                             usage. XDG_ACTIVATION_TOKEN, if set, goes to
+                             the app
   raise <pid>...             as an enclave account: exit 0 = raised; 1 =
                              refused or the raise service unreachable (why
                              on stderr); 2 = usage, no token, or not in an
