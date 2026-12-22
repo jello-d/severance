@@ -12,6 +12,9 @@ Description=severance: the pulse socket of enclave %i
 Before=default.target
 
 [Service]
+# Session plumbing, not an app: session.slice. Never background.slice,
+# whose lower CPU weight would starve the display and audio under load.
+Slice=session.slice
 ExecCondition=/bin/sh -c 'test "$SEVERANCE_ENCLAVE" = "%i"'
 ExecStart=@LIBEXEC@/severance-pulse %i
 Restart=on-failure

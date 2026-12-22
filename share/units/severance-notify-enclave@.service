@@ -11,6 +11,9 @@
 Description=severance: notifications from enclave %i, enclave's end
 
 [Service]
+# Session plumbing, not an app: session.slice. Never background.slice,
+# whose lower CPU weight would starve the display and audio under load.
+Slice=session.slice
 ExecCondition=/bin/sh -c 'test "$SEVERANCE_ENCLAVE" = "%i"'
 ExecStart=@LIBEXEC@/severance-notify enclave %i
 Restart=on-failure

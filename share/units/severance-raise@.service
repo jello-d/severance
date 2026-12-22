@@ -13,6 +13,9 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
+# Session plumbing, not an app: session.slice. Never background.slice,
+# whose lower CPU weight would starve the display and audio under load.
+Slice=session.slice
 ExecCondition=/bin/sh -c 'test -w @SHARE_ROOT@/%i'
 ExecStart=@LIBEXEC@/severance-raise owner %i
 Restart=on-failure

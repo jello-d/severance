@@ -10,6 +10,9 @@
 Description=severance: the tray relay of enclave %i
 
 [Service]
+# Session plumbing, not an app: session.slice. Never background.slice,
+# whose lower CPU weight would starve the display and audio under load.
+Slice=session.slice
 ExecCondition=/bin/sh -c 'test "$SEVERANCE_ENCLAVE" = "%i"'
 ExecStart=@LIBEXEC@/severance-tray %i
 Restart=on-failure

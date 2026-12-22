@@ -290,6 +290,21 @@ render() {   # <enclave> <function>
     _pv_test_render() { _pv_render_unit "$UNIT_ARG"; }
     en_load "$1" && "$2"' _ "$1" "$2"
 }
+# EVERY user unit is session plumbing: session.slice, never an app's
+# per-template slice nor background.slice. The list is provision's own.
+_uus=$(env SEV_LIB="$HERE/lib" sh -c '. "$SEV_LIB/common_lib"
+  . "$SEV_LIB/provision_lib"; echo $_PV_USER_UNITS')
+[ -n "$_uus" ] || fail "no user units listed"
+_nslice=0
+for _uu in $_uus; do
+  ur=$(UNIT_ARG=${_uu%%:*}; export UNIT_ARG; render acme _pv_test_render)
+  [ "$(printf '%s\n' "$ur" | grep -c '^Slice=')" = 1 ] &&
+    printf '%s\n' "$ur" | grep -qx 'Slice=session.slice' ||
+    fail "${_uu%%:*} is not in session.slice: $(printf '%s\n' "$ur" |
+      grep '^Slice=' || echo none)"
+  _nslice=$((_nslice + 1))
+done
+[ "$_nslice" = 7 ] || fail "$_nslice user units checked for the slice, want 7"
 # Two lines: the owner-served dir, and the enclave-served one inside it
 # (setgid, group = the owner's primary gid, 1000 in the stub).
 [ "$(render acme _pv_render_share)" = \
