@@ -49,8 +49,17 @@ ended() {   # <pid> <what>: wait, bounded, for a child to exit; sets rc
     [ "$(cut -d" " -f3 /proc/'"$1"'/stat 2>/dev/null)" = Z ]' "$2"
   rc=0; wait "$1" || rc=$?
 }
+# systemctl, stubbed: the lease's session bracket is recorded, never sent
+# to this box's manager. It fails while $T/sysfail exists.
+cat > "$T/systemctl" <<'SHEOF'
+#!/bin/sh
+echo "$*" >> "${0%/*}/systemctl.log"
+[ ! -e "${0%/*}/sysfail" ]
+SHEOF
+chmod +x "$T/systemctl"
 serve() {   # start the enclave's end; sets SP
-  env SEVERANCE_SHARE_ROOT="$SH" XDG_RUNTIME_DIR="$ERT" "$H" serve acme \
+  env SEVERANCE_SHARE_ROOT="$SH" XDG_RUNTIME_DIR="$ERT" \
+    SEVERANCE_SYSTEMCTL="$T/systemctl" "$H" serve acme \
     > "$T/serve.log" 2>&1 &
   SP=$!; PIDS="$PIDS $SP"
   waitfor 'grep -q ^ready "$T/serve.log"' "the enclave's end"
@@ -131,12 +140,31 @@ grep -qx 'fd listening=1' "$T/lease1.log" ||
 out=$(lease client)
 [ "$out" = "ok
 fd listening=0" ] || fail "client while leased: $out"
+# The lease started the enclave's graphical session, and nothing else.
+GS="--user --no-block start severance-graphical@acme.target"
+[ "$(cat "$T/systemctl.log")" = "$GS" ] ||
+  fail "the lease's systemctl calls: $(cat "$T/systemctl.log")"
 
 # The lease dropped: the socket goes, so the enclave's apps fail at once.
 exec 7>&-
 ended "$L1" "the lease holder"
 waitfor '[ ! -e "$S" ]' "the display socket to go with the lease"
 grep -q 'lease ended' "$T/serve.log" || fail "the drop was not said"
+# ... and its end stopped it.
+waitfor '[ "$(sed -n 2p "$T/systemctl.log")" = \
+  "--user --no-block stop severance-graphical@acme.target" ]' \
+  "the graphical session to be stopped"
+
+# A systemctl that fails is said, and the display is granted all the same.
+: > "$T/sysfail"
+lease lease < /dev/null > "$T/lease2.log" 2>&1 || :
+[ "$(head -1 "$T/lease2.log")" = ok ] ||
+  fail "a lease with systemctl failing: $(cat "$T/lease2.log")"
+waitfor 'grep -q "could not stop severance-graphical@acme.target" \
+  "$T/serve.log"' "the failed stop to be said"
+grep -q "could not start severance-graphical@acme.target (systemctl exited" \
+  "$T/serve.log" || fail "a failed start was not said: $(cat "$T/serve.log")"
+rm -f "$T/sysfail"
 
 # A stop removes the handoff (and any display socket).
 kill "$SP"

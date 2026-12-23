@@ -21,7 +21,7 @@ spelling is live.
 > The latest retirement, the whole group model, is entry 24. Entries 25
 > and 26 give the enclave its own display and pulse sockets in its runtime
 > dir; 27 adds `severance raise`, 28 `enclave apps` and `enclave
-> launch`.
+> launch`, 29 an enclave graphical session that follows the display.
 
 ## 1. `severance context` is retired
 
@@ -675,3 +675,22 @@ user's. `work run` is unchanged and still the way to run anything else.
 
 New user unit `severance-launch@<enclave>`, the enclave's end, installed
 and enabled by provision; `enclave check` asserts its socket is served.
+
+## 29. An enclave's graphical-session.target follows its display
+
+ADDITION. In an enclave's (lingering) user manager, the stock
+`graphical-session.target` is now active exactly while the login user's
+session holds the display lease: severance-display-enclave@<enclave>
+starts `severance-graphical@<enclave>.target` (which BindsTo it) when it
+grants the lease and stops it when the lease ends. Before, nothing in the
+enclave started it, so the stock portals (PartOf= and After= it) died
+with the display at logout and a re-activation before the next login
+failed with no display.
+
+A unit in the enclave that needs the display: `PartOf=`, `After=` and
+`WantedBy=graphical-session.target`. Such a unit starts after the display
+socket exists and stops at logout. Never start
+`severance-graphical@<enclave>.target` by hand: it is the lease's.
+
+New user unit file, installed by provision, never enabled; `enclave
+check` asserts it is current.

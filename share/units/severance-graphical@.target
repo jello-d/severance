@@ -1,0 +1,17 @@
+# Managed by severance (docs/enclave-user.md). A USER target in the
+# ENCLAVE's lingering user manager: its graphical session, which follows
+# the display lease. libexec/severance-display serve starts it when the
+# owner's session takes the lease and stops it when the lease ends, so the
+# stock graphical-session.target (RefuseManualStart, StopWhenUnneeded) is
+# up exactly while the enclave's wayland-0 exists. Every unit PartOf= it
+# (the stock portals among them) stops at logout and waits for the next
+# lease, and a unit WantedBy= and After= it starts once the display does.
+# Bound to the display service too, so it also ends with that. The
+# instance name is the enclave. Installed by `severance enclave provision`
+# into /etc/systemd/user, root-owned; never enabled, only started.
+[Unit]
+Description=severance: the graphical session of enclave %i
+BindsTo=graphical-session.target severance-display-enclave@%i.service
+After=severance-display-enclave@%i.service
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target

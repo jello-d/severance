@@ -142,6 +142,10 @@ severance-tray@.service:enclave
 severance-display-enclave@.service:enclave
 severance-pulse@.service:enclave
 severance-launch@.service:enclave"
+# User unit FILES an enclave's session loads but nothing enables: installed,
+# checked and removed with the templates above, never started by provision.
+# severance-graphical@ is started by the display's enclave end on a lease.
+_PV_USER_FILES="severance-graphical@.target"
 # RETIRED user units, same shape: provision stops, disables and removes them,
 # check fails while one remains, forget disables them too.
 _PV_RETIRED_USER_UNITS="severance-runtime@.service:enclave"
@@ -650,7 +654,7 @@ _pv_forget() {   # <name> <purge 0|1>
   _pv_do rm -f "$SEV_ENCLAVES_DIR/$1"
   echo "  record removed"
   if ! _pv_any_others "$1"; then
-    for _pv_uu in $_PV_USER_UNITS; do
+    for _pv_uu in $_PV_USER_UNITS $_PV_USER_FILES; do
       _pv_tpl=${_pv_uu%%:*}
       [ -e "$SYSTEMD_USER_UNIT_DIR/$_pv_tpl" ] || continue
       _pv_do rm -f "$SYSTEMD_USER_UNIT_DIR/$_pv_tpl"
@@ -836,6 +840,11 @@ _pv_render_unit() {   # <template>
 _pv_render_display() { _pv_render_unit "$_PV_DISPLAY"; }
 
 _pv_user_units() {
+  # The files first: acting on a unit below reloads the session's manager,
+  # which is what loads them.
+  for _pv_uf in $_PV_USER_FILES; do
+    _pv_user_file "$_pv_uf" || return 1
+  done
   for _pv_uu in $_PV_USER_UNITS; do
     _pv_user_unit "${_pv_uu%%:*}" "${_pv_uu#*:}" || return 1
   done
@@ -855,6 +864,18 @@ _pv_retire_unit() {   # <template> owner|enclave
   [ -e "$SYSTEMD_USER_UNIT_DIR/$1" ] || return 0
   _pv_do rm -f "$SYSTEMD_USER_UNIT_DIR/$1" || return 1
   echo "severance: removed $SYSTEMD_USER_UNIT_DIR/$1 (retired)"
+}
+
+_pv_user_file() {   # <file>
+  _pv_dst=$SYSTEMD_USER_UNIT_DIR/$1
+  _pv_t=$(mktemp) || return 1
+  _pv_render_unit "$1" > "$_pv_t" || { rm -f "$_pv_t"; return 1; }
+  if ! cmp -s "$_pv_t" "$_pv_dst"; then
+    _pv_do install -m 0644 -o root -g root "$_pv_t" "$_pv_dst" || {
+      rm -f "$_pv_t"; return 1; }
+    echo "severance: installed $_pv_dst"
+  fi
+  rm -f "$_pv_t"
 }
 
 _pv_user_unit() {   # <template> owner|enclave
@@ -1009,6 +1030,11 @@ _pv_check_user_units() {
     _pv_inst=${_pv_tpl%@.service}@$EN_NAME.service
     systemctl --global is-enabled --quiet "$_pv_inst" 2>/dev/null &&
       _bad "$_pv_inst is retired but enabled (re-run provision)"
+  done
+  for _pv_uf in $_PV_USER_FILES; do
+    if _pv_render_unit "$_pv_uf" | cmp -s - "$SYSTEMD_USER_UNIT_DIR/$_pv_uf"
+    then _ok "$_pv_uf current"
+    else _bad "$_pv_uf missing or stale in $SYSTEMD_USER_UNIT_DIR"; fi
   done
   for _pv_uu in $_PV_USER_UNITS; do
     _pv_tpl=${_pv_uu%%:*}

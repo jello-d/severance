@@ -179,6 +179,7 @@ _payload_stage() {
             libexec/severance-pulse share/units/severance-pulse@.service \
             libexec/severance-raise share/units/severance-raise@.service \
             libexec/severance-launch share/units/severance-launch@.service \
+            share/units/severance-graphical@.target \
             share/wireplumber/wireplumber.conf.d/50-severance-access.conf; do
     if [ ! -e "$_ps_new/$_r" ]; then
       bad "staged payload is missing $_r"

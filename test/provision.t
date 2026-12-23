@@ -201,6 +201,19 @@ want "dry-run: systemctl --global enable severance-pulse@newe.service" \
   "the pulse relay unit is not enabled"
 printf '%s\n' "$out" | grep -q 'severance-runtime' &&
   fail "provision installed or enabled the retired runtime unit: $out"
+# The enclave's graphical session: a target the display's enclave end
+# starts on a lease, so installed but never enabled nor started here, and
+# before the first unit whose session is acted on (that reloads it).
+want "$T/userunits/severance-graphical@.target" \
+  "the graphical session target is not installed"
+printf '%s\n' "$out" | grep -q 'systemctl.*severance-graphical' &&
+  fail "provision enabled or started the graphical session target: $out"
+_gt=$(printf '%s\n' "$out" | grep -n 'userunits/severance-graphical@' |
+  head -1 | cut -d: -f1)
+_u1=$(printf '%s\n' "$out" | grep -n 'userunits/severance-display@' |
+  head -1 | cut -d: -f1)
+[ "$_gt" -lt "$_u1" ] ||
+  fail "the target (line $_gt) is installed after the units (line $_u1)"
 # ORDER: linger starts the user manager at once and a manager reads
 # environment.d when it starts, so the file must exist before linger is on.
 # The other order was measured live: a session with no enclave environment.
@@ -493,6 +506,14 @@ unset STAT_AS
 # FAILS while it remains, which provision repairs.
 SYSTEMD_USER_UNIT_DIR=$T/userunits; export SYSTEMD_USER_UNIT_DIR
 _uc=$(render acme _pv_check_user_units)
+case $_uc in *"[FAIL]"*"severance-graphical@.target missing or stale"*) ;;
+  *) fail "check passes a missing graphical session target: $_uc" ;; esac
+UNIT_ARG=severance-graphical@.target render acme _pv_test_render \
+  > "$T/userunits/severance-graphical@.target"
+case $(render acme _pv_check_user_units) in
+  *"[OK]"*"severance-graphical@.target current"*) ;;
+  *) fail "check fails a current graphical session target" ;; esac
+rm -f "$T/userunits/severance-graphical@.target"
 unset SYSTEMD_USER_UNIT_DIR
 case $_uc in *"[FAIL]"*"severance-runtime@.service is retired but present"*)
   ;; *) fail "check passes a retired template still present: $_uc" ;; esac
@@ -641,6 +662,7 @@ rm -f "$ED/beta" "$ED/gamma"
 cp "$HERE/share/units/severance-dockerd@.service" "$T/units/"
 for u in severance-display severance-notify-owner severance-notify-enclave
 do : > "$T/userunits/$u@.service"; done
+: > "$T/userunits/severance-graphical@.target"
 printf 'owner=alice\n' > "$ED/delta"         # docker defaults to yes
 DRY=1; out=$(fgt acme --purge 2>&1) || fail "purge (dry) failed: $out"
 printf '%s\n' "$out" | grep -q "rm -f $T/units/severance-dockerd@" &&
@@ -654,6 +676,8 @@ do
   want "dry-run: rm -f $T/userunits/$u@.service" \
     "purging the last enclave left the $u template"
 done
+want "dry-run: rm -f $T/userunits/severance-graphical@.target" \
+  "purging the last enclave left the graphical session target"
 unset DRY
 # Only a docker=no enclave left (the dry purge removed nothing for real).
 rm -f "$ED/acme"

@@ -141,10 +141,16 @@ group, and its sockets are made 0770 so only that group connects.
   it, so with no compositor behind it an app fails at once rather than
   hangs. Either end going makes the other's lease drop: the login user's
   end exits 1 and is restarted, the enclave's removes the socket and waits
-  for the next lease. The same handoff gives the login user a CONNECTED
-  client on the socket (`severance enclave display-client <enclave>
-  <cmd>`, WAYLAND_SOCKET), so a probe sees exactly what the enclave's apps
-  are offered without the login user ever reaching the path. The
+  for the next lease. THE LEASE IS THE ENCLAVE'S GRAPHICAL SESSION: the
+  enclave's end starts severance-graphical@<enclave>.target when it grants
+  one and stops it when it ends, and that target binds the stock
+  graphical-session.target, so a unit PartOf= it (the stock portals) stops
+  at logout rather than dying with the display, and a unit WantedBy= and
+  After= it starts once the display exists (entry 29). The same handoff
+  gives the login user a CONNECTED client on the socket (`severance
+  enclave display-client <enclave> <cmd>`, WAYLAND_SOCKET), so a probe
+  sees exactly what the enclave's apps are offered without the login user
+  ever reaching the path. The
   enclave's WAYLAND_DISPLAY is `wayland-0`, relative (entry 21). The
   compositor then offers clients on it only an ALLOWLIST of protocols: no
   capture of the real screen, no clipboard reading, no synthetic input; window

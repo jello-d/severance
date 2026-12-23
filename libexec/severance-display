@@ -21,6 +21,10 @@ cannot reach that path at all.
                 enclave's apps fail at once rather than hang.
         client  while a lease is held, hand over one CONNECTED client fd on
                 that socket (what `severance enclave display-client` runs).
+      The lease also brackets the enclave's graphical session: granting
+      it starts severance-graphical@<enclave>.target (which binds
+      graphical-session.target) and its end stops it, so display-bound
+      units start and stop with the display.
   severance-display <enclave>
       As the owner, in the owner's graphical session. Takes the lease,
       checks the fd is a listening unix stream socket from the enclave's
@@ -46,6 +50,7 @@ import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
 
 ENGINE = "severance"
@@ -217,6 +222,23 @@ def peer_uid(conn):
     return struct.unpack("3i", creds)[1]
 
 
+def session(verb, enclave):
+    """Start or stop the enclave's graphical session. Never blocks the
+    server on systemd's jobs; a failure is said, and the display works
+    without it."""
+    unit = "severance-graphical@%s.target" % enclave
+    argv = [os.environ.get("SEVERANCE_SYSTEMCTL", "systemctl"), "--user",
+            "--no-block", verb, unit]
+    try:
+        rc = subprocess.run(argv, stdin=subprocess.DEVNULL,
+                            timeout=10).returncode
+    except (OSError, subprocess.SubprocessError) as e:
+        say("could not %s %s: %s" % (verb, unit, e))
+        return
+    if rc != 0:
+        say("could not %s %s (systemctl exited %d)" % (verb, unit, rc))
+
+
 def share_of(enclave):
     if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", enclave):
         die("'%s' is not an enclave name (a DNS label)" % enclave, 2)
@@ -227,6 +249,7 @@ def share_of(enclave):
 # --- the enclave's end --------------------------------------------------------
 class Server:
     def __init__(self, enclave):
+        self.enclave = enclave
         share = share_of(enclave)
         hdir = os.path.join(share, "enclave")
         try:
@@ -273,6 +296,7 @@ class Server:
         self.lease = None
         quiet_unlink(self.path)
         say("lease ended; %s removed" % self.path)
+        session("stop", self.enclave)
 
     def _accept(self):
         conn, _ = self.sock.accept()
@@ -312,6 +336,7 @@ class Server:
         conn.settimeout(None)
         self.lease = conn
         say("lease granted; %s open" % self.path)
+        session("start", self.enclave)
 
     def _client(self, conn):
         if self.lease is None:
