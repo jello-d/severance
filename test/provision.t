@@ -183,6 +183,12 @@ want "/home/alice-newe/.config/xdg-desktop-portal-wlr config" \
   "the wlroots portal's chooser config is not written"
 printf '%s\n' "$out" | grep -q 'xdg-desktop-portal portals.conf' &&
   fail "provision wrote portals.conf, which is the integrator's"
+# The stock portals wait for the graphical session: a drop-in for each,
+# written as the account in its own systemd user dir.
+for _pu in xdg-desktop-portal xdg-desktop-portal-gtk; do
+  want "/home/alice-newe/.config/systemd/user/$_pu.service.d \
+50-severance.conf" "the $_pu drop-in is not written as the account"
+done
 # The tray bus: the enclave's end, enabled like the relay.
 want "$T/userunits/severance-tray@.service" "the tray unit is not installed"
 want "dry-run: systemctl --global enable severance-tray@newe.service" \
@@ -274,6 +280,13 @@ want "dry-run: rm -f $T/userunits/severance-runtime@.service" \
   "the retired runtime template is not removed"
 want "dry-run: runuser -u alice-acme -- env XDG_RUNTIME_DIR=/run/user/990 \
 systemctl --user daemon-reload" "a running session is not reloaded"
+# ... and reloaded AGAIN after the portal drop-ins are written, which
+# come after environment.d's reload.
+_pw=$(printf '%s\n' "$out" | grep -n 'xdg-desktop-portal-gtk.service.d' |
+  tail -1 | cut -d: -f1)
+printf '%s\n' "$out" | sed "1,${_pw}d" | sed -n 1p | grep -q \
+  'XDG_RUNTIME_DIR=/run/user/990 systemctl --user daemon-reload' ||
+  fail "the session is not reloaded after the portal drop-ins: $out"
 printf '%s\n' "$out" | grep -E 'dry-run: (useradd|usermod|loginctl)' &&
   fail "an already-provisioned enclave was provisioned again: $out"
 
@@ -390,6 +403,47 @@ case $(envck) in *"[FAIL]"*"60-late.conf:WAYLAND_DISPLAY"*) ;;
   *) fail "an override of WAYLAND_DISPLAY was not named: $(envck)" ;;
 esac
 rm -f "$EH/60-late.conf"
+
+# The portals' drop-ins, checked against the render: missing fails each,
+# current passes each. Read as the account (runuser is stubbed above).
+portalck() {
+  SEVERANCE_HOME_ROOT=$T/homes; export SEVERANCE_HOME_ROOT
+  render acme _pv_check_portal_wait
+  unset SEVERANCE_HOME_ROOT
+}
+_pc=$(portalck)
+for _pu in xdg-desktop-portal xdg-desktop-portal-gtk; do
+  case $_pc in *"[FAIL] $_pu.service drop-in missing"*) ;;
+    *) fail "a missing $_pu drop-in passed: $_pc" ;; esac
+  _pd=$T/homes/alice-acme/.config/systemd/user/$_pu.service.d
+  mkdir -p "$_pd"
+  render acme _pv_render_portal_wait > "$_pd/50-severance.conf"
+done
+_pc=$(portalck)
+[ "$(printf '%s\n' "$_pc" | grep -c '\[OK\].*waits for the graphical')" = 2 ] ||
+  fail "current portal drop-ins were not both passed: $_pc"
+# What it says: wait, in ExecStartPre, for the graphical session, with
+# no start timeout (a refused or failed start hangs D-Bus callers instead).
+_pr=$(render acme _pv_render_portal_wait)
+printf '%s\n' "$_pr" | grep -qx 'TimeoutStartSec=infinity' ||
+  fail "the portal drop-in keeps a start timeout: $_pr"
+printf '%s\n' "$_pr" | grep -q "^ExecStartPre=/bin/sh -c 'until systemctl \
+--user is-active --quiet" || fail "the portal drop-in does not wait: $_pr"
+_pw="  graphical-session.target; do sleep 1; done'"
+printf '%s\n' "$_pr" | grep -qx "$_pw" ||
+  fail "the portal drop-in waits for the wrong thing: $_pr"
+printf '%s\n' "$_pr" | grep -qE 'Requisite|ExecCondition' &&
+  fail "the portal drop-in refuses rather than waits: $_pr"
+# Wired into check, as root.
+_o=$PATH; PATH="$T/idbin:$PATH"
+SEVERANCE_HOME_ROOT=$T/homes; export SEVERANCE_HOME_ROOT
+_cs=$(render acme _pv_check_share 2>&1)
+unset SEVERANCE_HOME_ROOT; PATH=$_o
+case $_cs in *"xdg-desktop-portal-gtk.service waits for the graphical"*) ;;
+  *) fail "check does not look at the portal drop-ins: $_cs" ;; esac
+echo '# edited' >> "$_pd/50-severance.conf"
+case $(portalck) in *"[FAIL] xdg-desktop-portal-gtk.service drop-in"*) ;;
+  *) fail "an edited portal drop-in passed: $(portalck)" ;; esac
 
 # The display, checked as ROOT (the runtime dir is the account's): the
 # handoff must be the account's socket; the display socket may be absent (no

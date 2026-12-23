@@ -694,3 +694,12 @@ socket exists and stops at logout. Never start
 
 New user unit file, installed by provision, never enabled; `enclave
 check` asserts it is current.
+
+The enclave's stock `xdg-desktop-portal` and `xdg-desktop-portal-gtk`
+get a drop-in in the account's own `~/.config/systemd/user`, written by
+provision: a D-Bus activation before the graphical session WAITS for it
+(ExecStartPre, no start timeout) and completes at the next lease. It is
+never refused, because dbus-daemon learns only of a start that could not
+be queued: a queued start that fails holds every caller for the 120 s
+activation timeout, a login inside it included. `enclave check` (as
+root) asserts both drop-ins are current.
