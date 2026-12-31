@@ -41,10 +41,12 @@ ended() {   # <pid> <what>: wait, bounded, for a child to exit; sets rc
   rc=0; wait "$1" || rc=$?
 }
 relay() {   # start the relay; sets RP
+  # A restart: the old log's "ready" must not answer for the new one.
+  rm -f "$T/relay.log"
   env SEVERANCE_SHARE_ROOT="$SH" XDG_RUNTIME_DIR="$ERT" "$R" acme \
     > "$T/relay.log" 2>&1 &
   RP=$!; PIDS="$PIDS $RP"
-  waitfor 'grep -q ^ready "$T/relay.log"' "the relay"
+  waitfor 'grep -qs ^ready "$T/relay.log"' "the relay"
 }
 mksock() { python3 -I -c 'import socket,sys
 socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$1"; }
@@ -65,7 +67,7 @@ python3 -I -c 'import socket,sys,time
 s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1)
 print("ready", flush=True); time.sleep(60)' "$P" > "$T/other.log" 2>&1 &
 OTHER=$!; PIDS="$PIDS $OTHER"
-waitfor 'grep -q ready "$T/other.log"' "the other server"
+waitfor 'grep -qs ready "$T/other.log"' "the other server"
 rc=0; out=$(timeout 10 env SEVERANCE_SHARE_ROOT="$SH" XDG_RUNTIME_DIR="$ERT" \
   "$R" acme 2>&1) || rc=$?
 [ "$rc" = 1 ] || fail "a live server at the socket: exit $rc"
@@ -116,7 +118,7 @@ c.close()
 PYEOF
 python3 -I "$T/up.py" "$UP" > "$T/up.log" 2>&1 &
 PIDS="$PIDS $!"
-waitfor 'grep -q ready "$T/up.log"' "the stub upstream"
+waitfor 'grep -qs ready "$T/up.log"' "the stub upstream"
 out=$(timeout 10 python3 -I -c 'import array, os, socket, sys
 c = socket.socket(socket.AF_UNIX); c.connect(sys.argv[1])
 r, w = os.pipe()
@@ -142,7 +144,7 @@ print("echoed", n)' "$P" 2>&1) || fail "the relayed client failed: $out"
 [ "$out" = "from-upstream
 pong 1
 echoed 200000" ] || fail "through the relay: $out"
-waitfor 'grep -q "^eof" "$T/up.log"' "EOF to reach the upstream"
+waitfor 'grep -qs "^eof" "$T/up.log"' "EOF to reach the upstream"
 grep -qx 'got from-client' "$T/up.log" ||
   fail "an fd sent back by the upstream did not reach the client: \
 $(cat "$T/up.log")"
@@ -154,7 +156,7 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1)
 print("ready", flush=True)
 c, _ = s.accept(); time.sleep(30)' "$UP.2" > "$T/up2.log" 2>&1 &
 PIDS="$PIDS $!"
-waitfor 'grep -q ready "$T/up2.log"' "the second stub upstream"
+waitfor 'grep -qs ready "$T/up2.log"' "the second stub upstream"
 rm -f "$UP"; ln -s "$UP.2" "$UP"
 out=$(timeout 10 python3 -I -c 'import array, os, socket, sys
 c = socket.socket(socket.AF_UNIX); c.connect(sys.argv[1])

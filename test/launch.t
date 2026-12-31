@@ -81,12 +81,14 @@ EOF
 chmod +x "$T/bin/systemd-run"
 
 serve() {   # start the enclave's end; sets SP
+  # A restart: the old log's "ready" must not answer for the new one.
+  rm -f "$T/serve.log"
   env -u XDG_ACTIVATION_TOKEN HOME="$T/home" \
     XDG_DATA_HOME="$T/home/.local/share" XDG_DATA_DIRS="$T/data" \
     XDG_CURRENT_DESKTOP=test SEVERANCE_SHARE_ROOT="$SH" \
     PATH="$T/bin:$PATH" "$R" serve acme > "$T/serve.log" 2>&1 &
   SP=$!; PIDS="$PIDS $SP"
-  waitfor 'grep -q ^ready "$T/serve.log"' "the launch service"
+  waitfor 'grep -qs ^ready "$T/serve.log"' "the launch service"
 }
 own() {   # <mode> [args]: the login user's end; sets rc and out
   rc=0

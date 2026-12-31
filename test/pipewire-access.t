@@ -99,7 +99,7 @@ SA=$T/share/acme/pipewire-0 SB=$T/share/bravo/pipewire-0
 waitfor '[ -S "$SA" ] && [ -S "$SB" ]' "the enclave sockets"
 WIREPLUMBER_DEBUG=3 wireplumber > "$T/wp.log" 2>&1 &
 PIDS="$PIDS $!"
-waitfor 'grep -q "s-severance-access.*loaded:" "$T/wp.log"' \
+waitfor 'grep -qs "s-severance-access.*loaded:" "$T/wp.log"' \
   "the script to load"
 
 for n in acme bravo own; do

@@ -341,7 +341,12 @@ per clone:
 
     git config core.hooksPath .githooks
 
-`test/run` runs everything and needs no privileges. Each test must ANNOUNCE
+`test/run` runs everything and needs no privileges, inside a bubblewrap
+JAIL (`test/jail`, vendored from agent-tools; the repo's walls are data in
+`test/jail.conf`): no network, no host processes, an empty `$HOME` and
+`/run`, a cleared environment, and the installed copy and live registry
+masked. A test run on its own is jailed too. `TEST_HOST_REASON=<why>` is
+the only way to run on the host. Each test must ANNOUNCE
 itself with an `ok` or `FAIL` line; one that exits without a verdict (a
 syntax error, a missing command) is reported by name as `ABORT`, because
 "aborted before it could assert anything" and "passed" must not look alike.
@@ -352,4 +357,5 @@ and share roots, so a test never creates an account. The desktop helpers are
 proven against private instances: a private PipeWire with a stock WirePlumber
 (`test/pipewire-access.t`), private buses for the notification and tray
 relays, and the work launcher against the real user manager with a harmless
-command.
+command (in the jail there is no user manager, so that part says it
+skipped; it runs only with `TEST_HOST_REASON`).

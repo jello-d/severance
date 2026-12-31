@@ -134,9 +134,13 @@ class Wayfire:
         self.s.close()
 
 
+# A test seam: a test jail has no process of another account to point at.
+PROC = os.environ.get("SEVERANCE_PROC_ROOT", "/proc")
+
+
 def proc_uid(pid):
     try:
-        return os.stat("/proc/%d" % pid).st_uid
+        return os.stat("%s/%d" % (PROC, pid)).st_uid
     except OSError:
         return None
 

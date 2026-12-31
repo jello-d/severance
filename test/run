@@ -12,6 +12,9 @@
 # ran". The exit status was right and the report was silent, which is the exact
 # failure this suite exists to catch everywhere else.
 set -eu
+# Every run is JAILED (test/jail, vendored; walls in test/jail.conf).
+# TEST_HOST_REASON=<why> is the only way to run on the host.
+[ -n "${TEST_JAILED:-}" ] || exec "$(dirname -- "$0")/jail" sh "$0" "$@"
 _dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 _rc=0
 for _t in "$_dir"/*.t; do

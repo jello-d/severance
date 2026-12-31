@@ -6,6 +6,9 @@
 # (removed on exit), and pass/fail. Pure string logic; nothing outside T is
 # touched. POSIX sh; run one with `sh test/<name>.t` or all with test/run.
 harness_init() {   # <name>
+  # A test run on its own is jailed too (test/run already is).
+  [ -n "${TEST_JAILED:-}" ] ||
+    exec "$(dirname -- "$0")/jail" sh "$0"
   TEST_NAME=$1
   HERE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
   T=$(mktemp -d)

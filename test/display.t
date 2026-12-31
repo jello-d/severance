@@ -58,11 +58,13 @@ echo "$*" >> "${0%/*}/systemctl.log"
 SHEOF
 chmod +x "$T/systemctl"
 serve() {   # start the enclave's end; sets SP
+  # A restart: the old log's "ready" must not answer for the new one.
+  rm -f "$T/serve.log"
   env SEVERANCE_SHARE_ROOT="$SH" XDG_RUNTIME_DIR="$ERT" \
     SEVERANCE_SYSTEMCTL="$T/systemctl" "$H" serve acme \
     > "$T/serve.log" 2>&1 &
   SP=$!; PIDS="$PIDS $SP"
-  waitfor 'grep -q ^ready "$T/serve.log"' "the enclave's end"
+  waitfor 'grep -qs ^ready "$T/serve.log"' "the enclave's end"
 }
 # A lease taken by hand: `lease.py <handoff> <word>` prints the reply, then
 # what it was handed, and (for a lease) holds it until stdin closes.
@@ -130,7 +132,7 @@ mkfifo "$T/hold"
 lease lease < "$T/hold" > "$T/lease1.log" 2>&1 &
 L1=$!; PIDS="$PIDS $L1"
 exec 7> "$T/hold"
-waitfor 'grep -q "^fd" "$T/lease1.log"' "the first lease"
+waitfor 'grep -qs "^fd" "$T/lease1.log"' "the first lease"
 [ "$(head -1 "$T/lease1.log")" = ok ] || fail "lease: $(cat "$T/lease1.log")"
 grep -qx 'fd listening=1' "$T/lease1.log" ||
   fail "the lease fd is not listening: $(cat "$T/lease1.log")"
@@ -160,7 +162,7 @@ waitfor '[ "$(sed -n 2p "$T/systemctl.log")" = \
 lease lease < /dev/null > "$T/lease2.log" 2>&1 || :
 [ "$(head -1 "$T/lease2.log")" = ok ] ||
   fail "a lease with systemctl failing: $(cat "$T/lease2.log")"
-waitfor 'grep -q "could not stop severance-graphical@acme.target" \
+waitfor 'grep -qs "could not stop severance-graphical@acme.target" \
   "$T/serve.log"' "the failed stop to be said"
 grep -q "could not start severance-graphical@acme.target (systemctl exited" \
   "$T/serve.log" || fail "a failed start was not said: $(cat "$T/serve.log")"
@@ -203,6 +205,8 @@ done
   "$T/wf.log")"
 
 owner() {   # start the owner's end; sets OP
+  # A restart: the old log's "ready" must not answer for the new one.
+  rm -f "$T/owner.log"
   env WAYLAND_DISPLAY="$WLD" XDG_RUNTIME_DIR="$RUN" \
     SEVERANCE_SHARE_ROOT="$SH" "$H" acme > "$T/owner.log" 2>&1 &
   OP=$!; PIDS="$PIDS $OP"
@@ -214,9 +218,9 @@ want=$(printf '%s\n' $ALLOW | sort | tr '\n' ' ')
 
 # The owner's end started FIRST waits for the enclave's, without exiting.
 owner
-waitfor 'grep -q "waiting for enclave acme" "$T/owner.log"' "the owner to wait"
+waitfor 'grep -qs "waiting for enclave acme" "$T/owner.log"' "the owner to wait"
 serve
-waitfor 'grep -q ^ready "$T/owner.log"' "the owner's end to register"
+waitfor 'grep -qs ^ready "$T/owner.log"' "the owner's end to register"
 [ "$(stat -c '%F %u' "$S")" = "socket $(id -u)" ] ||
   fail "the display socket is $(stat -c '%F %u' "$S")"
 
@@ -248,7 +252,7 @@ waitfor '[ ! -e "$S" ]' "the display socket to go with the owner"
 # The enclave's end stopped: the owner's end exits 1 (so systemd restarts
 # it), saying so, and the socket goes.
 owner
-waitfor 'grep -q ^ready "$T/owner.log"' "the owner's end, again"
+waitfor 'grep -qs ^ready "$T/owner.log"' "the owner's end, again"
 kill "$SP"
 ended "$OP" "the owner's end to follow the enclave's"
 [ "$rc" = 1 ] && grep -q "display service went away" "$T/owner.log" ||
@@ -270,7 +274,7 @@ c.recv(1)
 PYEOF
 python3 -I "$T/fake.py" "$HO" > "$T/fake.log" 2>&1 &
 PIDS="$PIDS $!"
-waitfor 'grep -q ready "$T/fake.log"' "the fake handoff"
+waitfor 'grep -qs ready "$T/fake.log"' "the fake handoff"
 owner
 ended "$OP" "the owner's end to refuse a connected socket"
 [ "$rc" = 1 ] && grep -q "not a listening unix stream" "$T/owner.log" ||

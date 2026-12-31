@@ -118,20 +118,20 @@ PYEOF
 env DBUS_SESSION_BUS_ADDRESS="$OB" python3 -I "$T/daemon.py" \
   "$T/notified" > "$T/daemon.log" 2>&1 &
 PIDS="$PIDS $!"
-waitfor 'grep -q ready "$T/daemon.log"' "the stub daemon"
+waitfor 'grep -qs ready "$T/daemon.log"' "the stub daemon"
 env DBUS_SESSION_BUS_ADDRESS="$OB" SEVERANCE_SHARE_ROOT="$T/share" \
   "$N" owner acme > "$T/owner.log" 2>&1 &
 OWNER=$!; PIDS="$PIDS $OWNER"
-waitfor 'grep -q ready "$T/owner.log"' "the owner relay"
+waitfor 'grep -qs ready "$T/owner.log"' "the owner relay"
 [ "$(stat -c %a "$T/share/acme/relay")" = 666 ] || fail "relay socket mode"
 env DBUS_SESSION_BUS_ADDRESS="$EB" SEVERANCE_SHARE_ROOT="$T/share" \
   "$N" enclave acme > "$T/enclave.log" 2>&1 &
 ENCL=$!; PIDS="$PIDS $ENCL"
-waitfor 'grep -q linked "$T/enclave.log"' "the enclave relay to link"
+waitfor 'grep -qs linked "$T/enclave.log"' "the enclave relay to link"
 env DBUS_SESSION_BUS_ADDRESS="$EB" python3 -I "$T/listen.py" \
   > "$T/listen.log" 2>&1 &
 PIDS="$PIDS $!"
-waitfor 'grep -q ready "$T/listen.log"' "the listener"
+waitfor 'grep -qs ready "$T/listen.log"' "the listener"
 # The enclave relay owns the name on the enclave bus once it is up.
 waitfor 'gdbus call --address "$EB" --dest org.freedesktop.Notifications \
   --object-path /org/freedesktop/Notifications \
@@ -159,7 +159,7 @@ assert n["hints"] == ["urgency", "x-severance-enclave"], n
 PYEOF
 # The click travels back to the app that posted it, its activation token
 # FIRST (so the app can raise its own window), both unchanged.
-waitfor 'grep -q ActionInvoked "$T/listen.log"' "the click to come back"
+waitfor 'grep -qs ActionInvoked "$T/listen.log"' "the click to come back"
 got=$(grep -E '^(ActivationToken|ActionInvoked) ' "$T/listen.log")
 want="ActivationToken 1 'tok-101'
 ActionInvoked 1 'default'"
@@ -218,7 +218,7 @@ rm -f "$T/share/acme/relay"
 env DBUS_SESSION_BUS_ADDRESS="$OB" SEVERANCE_SHARE_ROOT="$T/share" \
   "$N" owner acme > "$T/owner2.log" 2>&1 &
 OWNER=$!; PIDS="$PIDS $OWNER"
-waitfor 'grep -q ready "$T/owner2.log"' "the second owner relay"
+waitfor 'grep -qs ready "$T/owner2.log"' "the second owner relay"
 kill "$OBUS"
 ended "$OWNER" "the owner relay to end with its bus"
 [ "$rc" = 1 ] && grep -q "the owner's bus closed" "$T/owner2.log" ||

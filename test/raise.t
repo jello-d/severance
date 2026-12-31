@@ -8,9 +8,11 @@
 # and answering as $T/act says (ok, a method stock wayfire lacks, or a
 # coded refusal). View pids are real processes started here, so the owner's
 # /proc uid check sees them as the "enclave account" (this uid; the share
-# dir's enclave/ is this test's, so the enclave uid is too); pid 1 stands
-# for another account's process. NOT covered: the SO_PEERCRED refusal of a
-# foreign uid, which needs a second account. The real compositor method is
+# dir's enclave/ is this test's, so the enclave uid is too). Another
+# account's process is a fake /proc entry (SEVERANCE_PROC_ROOT) that links
+# to a root-owned dir, because a test jail holds no such process. NOT
+# covered: the SO_PEERCRED refusal of a foreign uid, which needs a second
+# account. The real compositor method is
 # wayfire-mods' and its live test there.
 set -eu
 
@@ -24,7 +26,8 @@ WF=$T/wf.sock
 mkdir -p "$SH/acme/enclave" "$T/bin" "$T/enclaves"
 ME=$(id -un)
 MYUID=$(id -u)
-[ "$MYUID" -gt 0 ] || fail "run as root: pid 1 would be the enclave's"
+[ "$MYUID" -gt 0 ] || fail "run as root: /usr would be the enclave's"
+[ "$(stat -c %u /usr)" != "$MYUID" ] || fail "/usr is this test's own uid"
 
 PIDS=
 _C="'$T'"
@@ -87,7 +90,7 @@ PY
 python3 -I "$T/fakewf" "$WF" "$T/views.json" "$T/act" "$T/act.log" \
   > "$T/wf.log" 2>&1 &
 PIDS="$PIDS $!"
-waitfor 'grep -q ready "$T/wf.log"' "the fake compositor"
+waitfor 'grep -qs ready "$T/wf.log"' "the fake compositor"
 echo ok > "$T/act"
 
 sleep 300 & S1=$!; PIDS="$PIDS $S1"
@@ -147,10 +150,12 @@ python3 -I -c 'import socket,sys
 socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$SH/acme/raise"
 
 owner() {   # [WAYFIRE_SOCKET]: start the owner's end; sets OP
+  # A restart: the old log's "ready" must not answer for the new one.
+  rm -f "$T/owner.log"
   env WAYFIRE_SOCKET="${1:-$WF}" SEVERANCE_SHARE_ROOT="$SH" "$R" owner acme \
     > "$T/owner.log" 2>&1 &
   OP=$!; PIDS="$PIDS $OP"
-  waitfor 'grep -q ^ready "$T/owner.log"' "the owner's end"
+  waitfor 'grep -qs ^ready "$T/owner.log"' "the owner's end"
 }
 owner
 [ "$(stat -c %a "$SH/acme/raise")" = 666 ] ||
@@ -176,10 +181,24 @@ raised "an unconfined (personal) window is not a candidate" "7 tok1"
 views '[v(7, S1), v(8, S2, mapped=False)]'
 ask "$S2" "$S1"
 raised "an unmapped window is not a candidate" "7 tok1"
-views '[v(9, 1)]'
-ask 1
+# Another account's pid: an owner reading a fake /proc, where 99999 is a
+# root-owned dir and $S1 is the real process.
+mkdir -p "$T/proc"; ln -s /usr "$T/proc/99999"; ln -s "/proc/$S1" "$T/proc/$S1"
+kill "$OP"; ended "$OP" "the owner's end"
+rm -f "$T/owner.log"
+env WAYFIRE_SOCKET="$WF" SEVERANCE_SHARE_ROOT="$SH" \
+  SEVERANCE_PROC_ROOT="$T/proc" "$R" owner acme > "$T/owner.log" 2>&1 &
+OP=$!; PIDS="$PIDS $OP"
+waitfor 'grep -qs ^ready "$T/owner.log"' "the owner's end, fake /proc"
+views '[v(9, 99999)]'
+ask 99999
 [ "$rc" = 1 ] || fail "another account's pid: exit $rc"
 raised "a pid not the enclave account's is not a candidate" ""
+views "[v(9, 99999), v(7, S1)]"
+ask 99999 "$S1"
+raised "the fake /proc still finds the enclave's own pid" "7 tok1"
+kill "$OP"; ended "$OP" "the owner's end"
+owner
 views '[v(7, S1), v(8, S1)]'
 ask "$S1"
 [ "$rc" = 1 ] && case $out in *"draws 2"*) ;; *) false ;; esac ||

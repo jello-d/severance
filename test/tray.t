@@ -68,7 +68,7 @@ XDG_RUNTIME_DIR=$T/run SEVERANCE_SHARE_ROOT=$T/share \
   SEVERANCE_TRAY_UPSTREAM=$EB "$R" acme > "$T/relay.log" 2>&1 &
 RP=$!
 PIDS="$PIDS $RP"
-waitfor 'grep -q "^ready:" "$T/relay.log"' "the relay"
+waitfor 'grep -qs "^ready:" "$T/relay.log"' "the relay"
 [ -S "$SOCK" ] || fail "no tray bus socket at $SOCK"
 
 # --- the owner's tray host, on the tray bus ----------------------------------
@@ -151,7 +151,7 @@ loop.run()
 PYEOF
 python3 -I "$T/host.py" "unix:path=$SOCK" "$T/host.out" > "$T/host.log" 2>&1 &
 PIDS="$PIDS $!"
-waitfor 'grep -q host-up "$T/host.out" 2>/dev/null' "the tray host"
+waitfor 'grep -qs host-up "$T/host.out" 2>/dev/null' "the tray host"
 
 # --- the enclave app: an item served by a connection that owns NO name -------
 cat > "$T/app.py" <<'PYEOF'
@@ -206,7 +206,7 @@ PYEOF
 python3 -I "$T/app.py" "$EB" "$T/app.out" > "$T/app.log" 2>&1 &
 AP=$!
 PIDS="$PIDS $AP"
-waitfor 'grep -q signals "$T/host.out" 2>/dev/null' "the host's exercise"
+waitfor 'grep -qs signals "$T/host.out" 2>/dev/null' "the host's exercise"
 
 H=$(cat "$T/host.out")
 got() { printf '%s\n' "$H" | grep "\"step\": \"$1\""; }
@@ -241,7 +241,7 @@ case $(got names) in *secrets*|*Notifications*|*portal*)
 
 # --- the item goes with its app ----------------------------------------------
 kill "$AP"
-waitfor 'grep -q "dropped" "$T/relay.log"' "the relay to drop the item"
+waitfor 'grep -qs "dropped" "$T/relay.log"' "the relay to drop the item"
 # --- and the relay takes its bus with it -------------------------------------
 kill "$RP"
 waitfor '[ ! -e "$SOCK" ]' "the tray bus socket to go"
@@ -296,7 +296,7 @@ waitfor '[ -S "$T/encbus2" ]' "the enclave bus, again"
 relay acme "$T/runC" "$T/c.log"
 CP=$!
 PIDS="$PIDS $CP"
-waitfor 'grep -q "^ready:" "$T/c.log"' "relay C"
+waitfor 'grep -qs "^ready:" "$T/c.log"' "relay C"
 _tb=$(orphans "$T/runC")
 [ -n "$_tb" ] || fail "relay C's tray bus daemon was not found"
 kill $_tb
