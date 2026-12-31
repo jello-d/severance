@@ -26,7 +26,7 @@ PIDS=
 # here, so the trap also stops any whose config lived under $T.
 orphans() {   # <run dir>: tray-bus daemons whose config lived there
   for _p in $(pgrep -x dbus-daemon || :); do
-    tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null | grep -qF "$1/" &&
+    tr '\0' ' ' 2>/dev/null < "/proc/$_p/cmdline" | grep -qF "$1/" &&
       printf '%s ' "$_p"
   done
   :
