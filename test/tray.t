@@ -263,7 +263,7 @@ waitfor '[ -S "$T/encbus2" ]' "the second enclave bus"
 relay acme "$T/runA" "$T/a.log"
 AP2=$!
 PIDS="$PIDS $AP2"
-waitfor 'grep -q "^ready:" "$T/a.log"' "relay A"
+waitfor 'grep -qs "^ready:" "$T/a.log"' "relay A"
 # A second relay on the same enclave bus: the watcher is taken, said so.
 relay beta "$T/runB" "$T/b.log"
 BP=$!
