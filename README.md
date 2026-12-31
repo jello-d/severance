@@ -346,10 +346,12 @@ JAIL (`test/jail`, vendored from agent-tools; the repo's walls are data in
 `test/jail.conf`): no network, no host processes, an empty `$HOME` and
 `/run`, a cleared environment, and the installed copy and live registry
 masked. A test run on its own is jailed too. `TEST_HOST_REASON=<why>` is
-the only way to run on the host. Each test must ANNOUNCE
-itself with an `ok` or `FAIL` line; one that exits without a verdict (a
-syntax error, a missing command) is reported by name as `ABORT`, because
-"aborted before it could assert anything" and "passed" must not look alike.
+the only way to run on the host. The runner is vendored too (agent-tools'
+`lib/test/run`, data in `test/run.conf`): a test passes only when it exits
+0 AND its last verdict line is `ok` or `skip`. One that exits without a
+verdict (a syntax error, a `set -e` death) fails by name and is re-run
+under `sh -x` to show the command that died, because "aborted before it
+could assert anything" and "passed" must not look alike.
 
 The enclave verbs are driven unprivileged through documented seams: a scratch
 registry (`SEVERANCE_ENCLAVES_DIR`), `SEVERANCE_DRYRUN=1`, and scratch home
