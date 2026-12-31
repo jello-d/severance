@@ -102,8 +102,19 @@ env WAYLAND_DISPLAY="$WLD" XDG_RUNTIME_DIR="$RUN" \
   SEVERANCE_SHARE_ROOT="$T/share" "$HERE/libexec/severance-display" acme \
   > "$T/display.log" 2>&1 &
 DP=$!
+# WAYFIRE IS REAPED BEFORE ITS FILES GO: removed under it as it stops, it
+# crashes and its backtrace outlives the test (7 of 8 runs, measured).
+# Bounded, never `fail`: this runs in the trap.
+reaped() {   # <pid>: wait up to 5s for a child to exit (a zombie has)
+  _i=0
+  while [ -e "/proc/$1" ] && [ "$_i" -lt 50 ] &&
+    [ "$(cut -d' ' -f3 "/proc/$1/stat" 2>/dev/null)" != Z ]; do
+    sleep 0.1; _i=$((_i + 1))
+  done
+}
 # shellcheck disable=SC2064
-trap "kill $DP $SP $WFP 2>/dev/null || :; rm -rf $_C" EXIT INT TERM
+trap "kill $DP $SP $WFP 2>/dev/null || :; reaped $WFP; rm -rf $_C" \
+  EXIT INT TERM
 i=0
 until grep -q '^ready' "$T/display.log" 2>/dev/null; do
   i=$((i + 1)); [ "$i" -lt 50 ] || fail "no enclave socket"
