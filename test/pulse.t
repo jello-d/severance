@@ -210,18 +210,18 @@ rm -f "$UP"
 ) > /dev/null 2>&1 &
 PIDS="$PIDS $!"
 waitfor '[ -S "$T/bus" ]' "the private bus"
-pw() {   # <daemon>: run it in the private session
-  env -u PIPEWIRE_REMOTE -u PULSE_SERVER -u PIPEWIRE_RUNTIME_DIR \
+pw() {   # <daemon>: run it in the private session; _bg=1 execs it
+  ${_bg:+exec} env -u PIPEWIRE_REMOTE -u PULSE_SERVER -u PIPEWIRE_RUNTIME_DIR \
     XDG_RUNTIME_DIR="$T/run" XDG_CONFIG_HOME="$T/config" \
     XDG_DATA_HOME="$T/data" XDG_STATE_HOME="$T/state" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$T/bus" GIO_USE_VFS=local "$1"
 }
-pw pipewire > "$T/pw.log" 2>&1 &
+( _bg=1; pw pipewire ) > "$T/pw.log" 2>&1 &
 PIDS="$PIDS $!"
 waitfor '[ -S "$T/run/pipewire-0" ]' "the private PipeWire"
-pw wireplumber > "$T/wp.log" 2>&1 &
+( _bg=1; pw wireplumber ) > "$T/wp.log" 2>&1 &
 PIDS="$PIDS $!"
-pw pipewire-pulse > "$T/pp.log" 2>&1 &
+( _bg=1; pw pipewire-pulse ) > "$T/pp.log" 2>&1 &
 PIDS="$PIDS $!"
 waitfor '[ -S "$UP" ]' "pipewire-pulse to serve the share socket"
 relay

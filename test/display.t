@@ -85,7 +85,8 @@ for fd in fds:
 if sys.argv[2] == "lease" and fds:
     sys.stdin.read()
 PYEOF
-lease() { python3 -I "$T/lease.py" "$HO" "$@"; }
+# _bg=1 execs it, so a background call's $! is python, not a dash wrapper
+lease() { ${_bg:+exec} python3 -I "$T/lease.py" "$HO" "$@"; }
 
 # --- refusals before anything runs -------------------------------------------
 rc=0; "$H" serve Bad_Name > /dev/null 2>&1 || rc=$?
@@ -129,7 +130,7 @@ rc=0; out=$(env SEVERANCE_SHARE_ROOT="$SH" "$H" client acme true 2>&1) ||
 case $out in *"is not open"*) ;; *) fail "client with no lease: $out" ;; esac
 
 mkfifo "$T/hold"
-lease lease < "$T/hold" > "$T/lease1.log" 2>&1 &
+( _bg=1; lease lease ) < "$T/hold" > "$T/lease1.log" 2>&1 &
 L1=$!; PIDS="$PIDS $L1"
 exec 7> "$T/hold"
 waitfor 'grep -qs "^fd" "$T/lease1.log"' "the first lease"
