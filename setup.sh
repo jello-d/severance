@@ -63,12 +63,10 @@ SHARED_BIN=${SEVERANCE_SHARED_BIN:-/usr/local/bin}
 # (deps_install: what is missing, that root is needed, then sudo apt-get).
 # ONE LIST, the same in both modes, so it is dispatched before the --system
 # parse. Any other argument is refused with 1: 2 would read as "not adopted".
-# The bare list is validated before it is printed: a consumer trusts exit 0.
+# The bare list is deps_lines' output: validated (a consumer trusts exit 0),
+# continued lines joined, comments dropped.
 _deps_verb() {
-  if [ "$#" -le 1 ]; then
-    deps_lines < "$DEPS_LIST" > /dev/null || exit 1
-    cat "$DEPS_LIST"; exit 0
-  fi
+  if [ "$#" -le 1 ]; then deps_lines < "$DEPS_LIST" || exit 1; exit 0; fi
   [ "$2" = install ] || {
     echo "setup.sh: deps takes only 'install' ('$2'): one list" >&2; exit 1; }
   shift 2

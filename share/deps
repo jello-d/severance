@@ -33,8 +33,10 @@ runtime cmd  pipewire        pipewire-bin
 runtime file /usr/share/pipewire/pipewire.conf pipewire-bin
 runtime cmd  pipewire-pulse  pipewire-pulse
 runtime cmd  wireplumber     wireplumber
-# an enclave's own screen-sharing portal
-runtime file /usr/libexec/xdg-desktop-portal-wlr xdg-desktop-portal-wlr
+# an enclave's own screen-sharing portal: provision restarts its user
+# unit, so the unit is the probe (the binary's path differs by distro)
+runtime file /usr/lib/systemd/user/xdg-desktop-portal-wlr.service \
+  xdg-desktop-portal-wlr
 # The compositor, with wayfire-mods' security-context plugin: built by its
 # own pin, not apt. `severance enclave display-client` proves the plugin.
 runtime cmd  wayfire         -

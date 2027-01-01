@@ -297,10 +297,14 @@ done
 # to an apt one, never the box's. This apt-get is never run.
 printf 'ID=ubuntu\nID_LIKE=debian\n' > "$T/os-release"
 printf '#!/bin/sh\nexit 1\n' > "$T/dbin/apt-get"; chmod +x "$T/dbin/apt-get"
-# The real list: printed verbatim, exit 0, the same with no seam at all.
+# The real list: validated and joined, exit 0, with no seam at all.
 out=$(env -i PATH=/usr/bin:/bin HOME="$H" sh "$HERE/setup.sh" deps) ||
   fail "setup.sh deps exited non-zero on the shipped list"
-[ "$out" = "$(cat "$HERE/share/deps")" ] || fail "deps is not share/deps"
+[ "$out" = "$(. "$HERE/lib/deps_lib"; deps_lines < "$HERE/share/deps")" ] \
+  || fail "deps is not share/deps, validated"
+case $out in *'#'*|*'\'*) fail "deps printed a comment or a raw \\: $out" ;;
+esac
+[ -n "$out" ] || fail "deps printed nothing"
 rc=0; out=$(dn "$ND" deps --system 2>&1) || rc=$?
 [ "$rc" = 1 ] || fail "deps --system exited $rc, want 1 (one list)"
 case $out in *"deps takes only 'install'"*) ;; *) fail "deps --system: $out" ;;
