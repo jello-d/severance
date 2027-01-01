@@ -21,4 +21,31 @@ pass() { printf 'ok   %s%s\n' "$TEST_NAME" "${1:+ ($1)}"; }
 # A test that could check NOTHING here says so: the runner counts a skip
 # apart from a pass. One that checked part of it passes, saying what not.
 skip() { printf 'skip %s (%s)\n' "$TEST_NAME" "$1"; exit 0; }
+
+# have <arg>: 0 when the dep `./setup.sh deps` declares with that ARG is
+# present here; else 1, and WHY says what to install. An ARG the list does
+# not declare FAILs: a test needing it means the list is missing a dep.
+# need <arg>...: skip, naming the first missing one.
+have() {
+  if [ ! -f "$T/.harness-deps" ]; then
+    sh "$HERE/setup.sh" deps > "$T/.harness-deps.raw" ||
+      fail "setup.sh deps failed"
+    . "$HERE/lib/deps_lib"
+    deps_lines < "$T/.harness-deps.raw" > "$T/.harness-deps" ||
+      fail "setup.sh deps printed a bad list"
+  fi
+  _hv=
+  while read -r _hs _hk _ha _hp; do
+    [ "$_ha" = "$1" ] && { _hv="$_hk $_hp"; break; }
+  done < "$T/.harness-deps"
+  [ -n "$_hv" ] || fail "'$1' is not declared in share/deps"
+  _hr=0; deps_probe "${_hv% *}" "$1" || _hr=$?
+  case $_hr in
+  0) return 0 ;;
+  3) WHY="cannot probe ${_hv% *} $1: $DEPS_TOOL is missing" ;;
+  *) WHY="no $(deps_want "${_hv% *}" "$1" "${_hv#* }")" ;;
+  esac
+  return 1
+}
+need() { for _nd; do have "$_nd" || skip "$WHY"; done; }
 fail() { printf 'FAIL %s: %s\n' "$TEST_NAME" "$1" >&2; exit 1; }

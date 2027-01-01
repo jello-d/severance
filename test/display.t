@@ -174,10 +174,12 @@ ended "$SP" "the enclave's end to stop"
 WF=${WAYFIRE:-/opt/wayfire/bin/wayfire}
 _plug=$(find "${WF%/bin/wayfire}" -name 'libsecurity-context-v1.so' \
   2>/dev/null | head -1)
-if [ ! -x "$WF" ] || [ -z "$_plug" ] ||
-   ! command -v wayland-info >/dev/null 2>&1; then
-  pass "lease protocol and refusals; no compositor checks: no wayfire \
-with security-context, or no wayland-info, here"
+WHY=
+[ -x "$WF" ] && [ -n "$_plug" ] ||
+  WHY="no wayfire with security-context (not an apt package)"
+[ -n "$WHY" ] || have wayland-info || :
+if [ -n "$WHY" ]; then
+  pass "lease protocol and refusals; no compositor checks: $WHY"
   exit 0
 fi
 

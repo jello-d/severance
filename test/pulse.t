@@ -176,9 +176,9 @@ kill "$RP"; ended "$RP" "the relay to stop"
 # --- live: a private PipeWire plays and records through the relay ------------
 for c in pipewire pipewire-pulse wireplumber dbus-daemon pactl pacat \
   parecord; do
-  command -v "$c" >/dev/null 2>&1 || {
+  have "$c" || {
     pass "relay, fds both ways, EOF, no-upstream, refusals, stop; no live \
-pulse: no $c here"; exit 0; }
+pulse: $WHY"; exit 0; }
 done
 mkdir -m 0700 "$T/run"
 mkdir -p "$T/config/pipewire/pipewire-pulse.conf.d" "$T/data" "$T/state" \

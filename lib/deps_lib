@@ -1,0 +1,87 @@
+# lib/deps_lib - severance's system deps: the list's grammar and its probes.
+# Sourced by setup.sh (`deps`, `check`) and test/harness_lib (`have`,
+# `need`). POSIX sh. The contract is shared-notes _install-placement.md,
+# "setup.sh deps": four fields, a CLOSED vocabulary, and the probe (kind and
+# arg) is the truth; the package name is only what to install.
+
+# deps_lines: the list on stdin, validated, one dep per line as
+# "<scope> <kind> <arg> <pkg>", comments and blank lines gone. A bad line
+# is named and returns 1, never 2: a consumer reads exit 2 from
+# `setup.sh deps` as "not adopted".
+deps_lines() {
+  _dl_n=0
+  while IFS= read -r _dl || [ -n "$_dl" ]; do
+    _dl_n=$((_dl_n + 1))
+    _dl=${_dl%%#*}
+    set -f
+    # shellcheck disable=SC2086  # the split IS the parse
+    set -- $_dl
+    set +f
+    [ $# = 0 ] && continue
+    if [ $# != 4 ]; then
+      echo "deps:$_dl_n: want 4 fields, got $#" >&2; return 1
+    fi
+    case $1 in
+    runtime|test|optional) ;;
+    *) echo "deps:$_dl_n: unknown scope '$1'" >&2; return 1 ;;
+    esac
+    case $2 in
+    cmd|file|py|gst) ;;
+    gi) case $3 in
+        ?*-?*) ;;
+        *) echo "deps:$_dl_n: gi wants NS-VER, got '$3'" >&2; return 1 ;;
+        esac ;;
+    *) echo "deps:$_dl_n: unknown kind '$2'" >&2; return 1 ;;
+    esac
+    printf '%s %s %s %s\n' "$1" "$2" "$3" "$4"
+  done
+}
+
+# deps_probe <kind> <arg>: 0 present, 1 missing, 3 the probe's own TOOL is
+# missing (named in DEPS_TOOL), which is reported as that tool, not the dep.
+deps_probe() {
+  DEPS_TOOL=
+  case $1 in
+  cmd) command -v "$2" > /dev/null 2>&1 ;;
+  file) [ -e "$2" ] ;;
+  py|gi)
+    command -v python3 > /dev/null 2>&1 || { DEPS_TOOL=python3; return 3; }
+    if [ "$1" = py ]; then
+      python3 -I -c 'import importlib, sys
+importlib.import_module(sys.argv[1])' "$2" > /dev/null 2>&1
+      return
+    fi
+    # Exit 3 from python: no gi to ask, which is the tool missing.
+    _dp_r=0
+    python3 -I -c 'import importlib, sys
+try:
+    import gi
+except ImportError:
+    sys.exit(3)
+ns, ver = sys.argv[1].rsplit("-", 1)
+try:
+    gi.require_version(ns, ver)
+    importlib.import_module("gi.repository." + ns)
+except (ValueError, ImportError):
+    sys.exit(1)' "$2" > /dev/null 2>&1 || _dp_r=$?
+    case $_dp_r in
+    0) return 0 ;;
+    3) DEPS_TOOL="python3 module gi"; return 3 ;;
+    *) return 1 ;;
+    esac ;;
+  gst)
+    command -v gst-inspect-1.0 > /dev/null 2>&1 ||
+      { DEPS_TOOL=gst-inspect-1.0; return 3; }
+    gst-inspect-1.0 --exists "$2" > /dev/null 2>&1 ;;
+  *) return 1 ;;
+  esac
+}
+
+# deps_want <kind> <arg> <pkg>: what to do about a missing one, in words.
+deps_want() {
+  if [ "$3" = - ]; then
+    echo "$1 $2 (not an apt package: see share/deps)"
+  else
+    echo "$1 $2 (install $3)"
+  fi
+}

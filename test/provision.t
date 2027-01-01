@@ -69,13 +69,13 @@ grep -qx owner=bob "$ED/beta" || fail "beta's owner was not updated"
 # call, which would aim the write at the scratch dir and then delete it.
 # POSIX leaves it unspecified. Measured: dash, bash (posix or not) and
 # busybox drop it; ksh KEEPS it. So ksh is the shell that can see the bug.
-if command -v ksh >/dev/null 2>&1; then
+if have ksh; then
   env SEVERANCE_ENCLAVES_DIR="$ED" TMPDIR="$T/tmp" PATH="$T/bin:$PATH" \
     ksh "$SEV" enclave add gamma owner=alice >/dev/null ||
     fail "add under ksh failed"
   [ -f "$ED/gamma" ] || fail "under ksh the record never landed"
 else
-  echo "provision.t: note: no ksh, the prefix-assignment case is unrun" >&2
+  echo "provision.t: note: $WHY, the prefix-assignment case is unrun" >&2
 fi
 
 # --- privilege ---------------------------------------------------------------

@@ -10,11 +10,7 @@ set -eu
 harness_init notify
 
 N=$HERE/libexec/severance-notify
-for c in dbus-daemon gdbus; do
-  command -v "$c" >/dev/null 2>&1 || skip "no $c here"
-done
-python3 -I -c 'import gi; gi.require_version("Gio", "2.0")' 2>/dev/null ||
-  skip "no python3-gi here"
+need dbus-daemon gdbus Gio-2.0
 
 OB=unix:path=$T/ownbus EB=unix:path=$T/enclbus
 mkdir -p "$T/share/acme"

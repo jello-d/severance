@@ -7,6 +7,8 @@
 #   ./setup.sh uninstall   remove the links, then the payload
 #   ./setup.sh check       audit the install
 #   ./setup.sh paths       every root this package owns (KIND<TAB>PATH)
+#   ./setup.sh deps        the system deps (share/deps), the same in both
+#                          modes; `check` probes them and never installs
 #   ./setup.sh test        run the in-repo test suite (test/run)
 #   ./setup.sh version     the packaged version
 #   ./setup.sh system-tools  the SHARED commands, one per line, so an
@@ -37,6 +39,10 @@ set -eu
 
 PKG=severance
 _root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$_root/lib/deps_lib"
+# The deps list; SEVERANCE_DEPS_LIST is a TEST seam, so an install test
+# does not probe this box's packages.
+DEPS_LIST=${SEVERANCE_DEPS_LIST:-$_root/share/deps}
 
 # SYSTEM MODE. Placement is classified PER COMMAND, never per package
 # (shared-notes/_install-placement.md): `severance` is run by root (it
@@ -50,6 +56,11 @@ SYSTEM_TOOLS=${SYSTEM_TOOLS-severance}
 # Where an integrator PUBLISHES a shared command: one link per command into
 # the shared tree. A test seam, like the rest.
 SHARED_BIN=${SEVERANCE_SHARED_BIN:-/usr/local/bin}
+# ONE LIST, the same in both modes: `deps` takes no option at all.
+if [ "${1:-}" = deps ] && [ -n "${2:-}" ]; then
+  echo "setup.sh: deps takes no option ('$2'): one list, both modes" >&2
+  exit 1
+fi
 _sys=0
 case ${2:-} in
   '') ;;
@@ -339,6 +350,40 @@ do_check() {
     ok "no retired layout path"
   fi
   if [ "$_sys" = 1 ]; then _check_root_owned; fi
+  _check_deps
+}
+
+# --- deps: share/deps, probed (shared-notes _install-placement.md) ----------
+# REPORTS, NEVER INSTALLS: installing is the owner's call (a human, or the
+# integrator's engine). A missing runtime dep FAILs naming its package; a
+# missing test dep warns; optional ones are counted, not probed.
+_check_deps() {
+  echo "== $PKG (system deps, share/deps) =="
+  if ! _cd_l=$(deps_lines < "$DEPS_LIST"); then
+    bad "share/deps is malformed (above): nothing probed"
+    return 0
+  fi
+  _cd_ok=0 _cd_opt=0 _cd_ifs=$IFS
+  IFS='
+'
+  for _cd in $_cd_l; do
+    IFS=$_cd_ifs
+    set -f
+    # shellcheck disable=SC2086  # the split IS the parse
+    set -- $_cd
+    set +f
+    if [ "$1" = optional ]; then _cd_opt=$((_cd_opt + 1)); continue; fi
+    _cd_r=0; deps_probe "$2" "$3" || _cd_r=$?
+    case $_cd_r:$1 in
+    0:*) _cd_ok=$((_cd_ok + 1)) ;;
+    3:runtime) bad "cannot probe $2 $3: $DEPS_TOOL is missing" ;;
+    3:test) warn "cannot probe test dep $2 $3: $DEPS_TOOL is missing" ;;
+    *:runtime) bad "missing runtime dep: $(deps_want "$2" "$3" "$4")" ;;
+    *:test) warn "missing test dep: $(deps_want "$2" "$3" "$4")" ;;
+    esac
+  done
+  IFS=$_cd_ifs
+  ok "$_cd_ok runtime and test deps present; $_cd_opt optional not probed"
 }
 
 # Root EXECUTES this tree, so nothing in it may be writable by anyone else:
@@ -388,13 +433,17 @@ do_paths() {
   fi
 }
 
-_U="usage: setup.sh [install|uninstall|check|paths [--system]|test|version"
-_U="$_U|system-tools]"
+_U="usage: setup.sh [install|uninstall|check|paths [--system]|deps|test"
+_U="$_U|version|system-tools]"
 case "${1:-help}" in
   install)   do_install ;;
   uninstall) do_uninstall ;;
   check)     do_check; exit "$RC" ;;
   paths)     do_paths ;;
+  # The list is validated before it is printed: a consumer trusts exit 0.
+  # Exit 1, never 2, when it is bad (2 reads as "not adopted").
+  deps)      deps_lines < "$DEPS_LIST" > /dev/null || exit 1
+             cat "$DEPS_LIST" ;;
   system-tools) for _st in $SYSTEM_TOOLS; do printf '%s\n' "$_st"; done ;;
   test)      exec sh "$_root/test/run" ;;
   version)   _v=$(git -C "$_root" describe --tags --always 2>/dev/null || true)

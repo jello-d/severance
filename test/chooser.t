@@ -58,9 +58,12 @@ grep -q 'GLib.set_prgname(APP_ID)' "$C" ||
 WF=${WAYFIRE:-/opt/wayfire/bin/wayfire}
 _plug=$(find "${WF%/bin/wayfire}" -name 'libsecurity-context-v1.so' \
   2>/dev/null | head -1)
-if [ ! -x "$WF" ] || [ -z "$_plug" ] || ! python3 -I -c \
-   'import gi; gi.require_version("Gtk", "4.0")' 2>/dev/null; then
-  pass "filter only: no wayfire with security-context, or no GTK 4, here"
+WHY=
+[ -x "$WF" ] && [ -n "$_plug" ] ||
+  WHY="no wayfire with security-context (not an apt package)"
+[ -n "$WHY" ] || have Gtk-4.0 || :
+if [ -n "$WHY" ]; then
+  pass "filter only: $WHY"
   exit 0
 fi
 

@@ -1,0 +1,58 @@
+# share/deps - severance's system deps, its ONLY list. `./setup.sh deps`
+# prints it and `./setup.sh check` probes it; the tests read it through
+# `./setup.sh deps` (harness `have`/`need`), never a copy of the names.
+# Grammar and rules: shared-notes _install-placement.md, "setup.sh deps".
+#
+#   <scope> <kind> <arg> <pkg>      pkg `-`: no apt package provides it
+
+# --- runtime: the CLI, the relays, the enclave's own services ---------------
+runtime cmd  python3         python3
+runtime py   gi              python3-gi
+runtime gi   Gio-2.0         gir1.2-glib-2.0
+runtime gi   GioUnix-2.0     gir1.2-glib-2.0
+# the screen-share chooser
+runtime gi   Gtk-4.0         gir1.2-gtk-4.0
+runtime gi   Gdk-4.0         gir1.2-gtk-4.0
+# the tray relay's private bus
+runtime cmd  dbus-daemon     dbus-daemon
+# severance-launch starts an enclave's apps with `gio launch`
+runtime cmd  gio             libglib2.0-bin
+# the launcher with no TTY; `work run` and `work enter`
+runtime cmd  pkexec          pkexec
+runtime cmd  sudo            sudo
+runtime cmd  systemctl       systemd
+runtime cmd  systemd-run     systemd
+runtime cmd  systemd-escape  systemd
+runtime cmd  loginctl        systemd
+runtime cmd  runuser         util-linux
+runtime cmd  useradd         passwd
+# check: no work repo on the wrong side
+runtime cmd  git             git
+# the owner's audio, which the pulse and video sockets join
+runtime cmd  pipewire        pipewire-bin
+runtime file /usr/share/pipewire/pipewire.conf pipewire-bin
+runtime cmd  pipewire-pulse  pipewire-pulse
+runtime cmd  wireplumber     wireplumber
+# an enclave's own screen-sharing portal
+runtime file /usr/libexec/xdg-desktop-portal-wlr xdg-desktop-portal-wlr
+# The compositor, with wayfire-mods' security-context plugin: built by its
+# own pin, not apt. `severance enclave display-client` proves the plugin.
+runtime cmd  wayfire         -
+
+# --- optional: docker per enclave (from docker's own apt source) ------------
+optional file /usr/bin/dockerd-rootless.sh docker-ce-rootless-extras
+optional cmd  newuidmap      uidmap
+
+# --- test: test/run and the live parts of the tests -------------------------
+# test/jail
+test cmd  bwrap           bubblewrap
+test cmd  gdbus           libglib2.0-bin
+test cmd  wayland-info    wayland-utils
+test cmd  pw-dump         pipewire-bin
+test cmd  pactl           pulseaudio-utils
+test cmd  pacat           pulseaudio-utils
+test cmd  parecord        pulseaudio-utils
+test cmd  gst-launch-1.0  gstreamer1.0-tools
+test gst  pipewiresink    gstreamer1.0-pipewire
+# provision.t: ksh keeps a prefixed assignment past a function call
+test cmd  ksh             ksh

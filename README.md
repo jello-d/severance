@@ -75,10 +75,19 @@ decision.
 
 ## Install
 
+    ./setup.sh check             # names any system dep missing here
     ./setup.sh install           # place the payload, link bin + man
     # ensure ~/.local/bin is on PATH
 
     sudo sh setup.sh install --system    # the SHARED install, for enclaves
+
+The system deps are DATA, in `share/deps`, and `./setup.sh deps` prints
+them: one per line, `<scope> <kind> <arg> <pkg>`, the scope `runtime`,
+`test` or `optional`, the probe (`cmd`, `file`, `py`, `gi`, `gst`) the
+truth and `<pkg>` the Ubuntu package (`-` when apt has none, such as the
+compositor plugin). `check` probes them and never installs: a missing
+runtime dep fails naming its package, a missing test dep warns. Installing
+them is yours, or your provisioner's.
 
 `setup.sh` is the installer. It **places a copy** of the package at
 `~/.local/share/severance` (the *payload*) and links `~/.local/bin/severance`,

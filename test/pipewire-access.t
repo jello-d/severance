@@ -13,13 +13,9 @@ set -eu
 . "$(dirname "$0")/harness_lib"
 harness_init pipewire-access
 
-for c in pipewire wireplumber pw-dump gst-launch-1.0 dbus-daemon; do
-  command -v "$c" >/dev/null 2>&1 || skip "no $c here"
-done
-gst-inspect-1.0 pipewiresink >/dev/null 2>&1 ||
-  skip "no gstreamer pipewire plugin here"
 STOCK=/usr/share/pipewire/pipewire.conf
-[ -r "$STOCK" ] || skip "no $STOCK here"
+need pipewire wireplumber pw-dump gst-launch-1.0 dbus-daemon pipewiresink \
+  "$STOCK"
 
 PIDS=
 # Every background process is started with `&` on the command itself, so

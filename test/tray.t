@@ -13,10 +13,7 @@ set -eu
 harness_init tray
 
 R=$HERE/libexec/severance-tray
-command -v dbus-daemon >/dev/null 2>&1 ||
-  skip "no dbus-daemon here"
-python3 -I -c 'import gi; gi.require_version("Gio", "2.0")' 2>/dev/null ||
-  skip "no python3-gi here"
+need dbus-daemon Gio-2.0
 
 PIDS=
 # Every background process is started with `&` on the command itself, so

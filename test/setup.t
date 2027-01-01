@@ -21,6 +21,8 @@ harness_init setup
 TAB=$(printf '\t')
 H=$T/home
 mkdir -p "$H"
+# The install cases probe NO deps: an empty list (the deps cases use theirs).
+ND=$T/no-deps; : > "$ND"
 
 # Each scenario gets its OWN prefix, so none has to clean up after another and
 # this file never needs an `rm -rf` of its own against a derived path.
@@ -29,7 +31,7 @@ P1=$T/p1 P2=$T/p2 P3=$T/p3 P4=$T/p4
 # run <prefix> <verb>...
 run() {
   _p=$1; shift
-  env -i PATH="/usr/bin:/bin" HOME="$H" PREFIX="$_p" \
+  env -i PATH="/usr/bin:/bin" HOME="$H" PREFIX="$_p" SEVERANCE_DEPS_LIST="$ND" \
     SEVERANCE_SHARED_BIN="${SB:-$T/no-shared-bin}" \
     XDG_BIN_HOME="$_p/bin" XDG_DATA_HOME="$_p/share" \
     XDG_CONFIG_HOME="$H/.config" NO_COLOR=1 sh "$HERE/setup.sh" "$@"
@@ -197,6 +199,7 @@ printf '%s\n' "$p" | grep -q "^config$TAB" &&
 S=$T/sys
 srun() {
   env -i PATH="/usr/bin:/bin" HOME="$H" SEVERANCE_SYS_PREFIX="$S" \
+    SEVERANCE_DEPS_LIST="$ND" \
     NO_COLOR=1 ${ST+"SYSTEM_TOOLS=$ST"} sh "$HERE/setup.sh" "$@"
 }
 [ "$(srun system-tools)" = severance ] ||
@@ -278,4 +281,68 @@ run "$P5" install >/dev/null 2>&1
 [ -L "$P5/bin/severance" ] || fail "a home-pointing link counted as published"
 unset SB
 
-pass "payload, links, migration, uninstall, paths, system, published"
+# --- deps: the list, validated; check probes it and never installs -----------
+dn() {   # <list> <args>: setup.sh with that deps list and a bare PATH
+  _l=$1; shift
+  env -i PATH="$T/dbin" HOME="$H" PREFIX="$P5" SEVERANCE_SHARED_BIN="$T/sb" \
+    SEVERANCE_DEPS_LIST="$_l" NO_COLOR=1 /bin/sh "$HERE/setup.sh" "$@"
+}
+mkdir -p "$T/dbin"
+for c in dirname python3 cat; do ln -s "$(command -v "$c")" "$T/dbin/$c"; done
+# The real list: printed verbatim, exit 0, the same with no seam at all.
+out=$(env -i PATH=/usr/bin:/bin HOME="$H" sh "$HERE/setup.sh" deps) ||
+  fail "setup.sh deps exited non-zero on the shipped list"
+[ "$out" = "$(cat "$HERE/share/deps")" ] || fail "deps is not share/deps"
+rc=0; out=$(dn "$ND" deps --system 2>&1) || rc=$?
+[ "$rc" = 1 ] || fail "deps --system exited $rc, want 1 (one list)"
+case $out in *"deps takes no option"*) ;; *) fail "deps --system: $out" ;;
+esac
+# A bad list exits 1 NAMING the line, never 2 ("not adopted").
+for bad in 'runtime cmd sh' 'runtime cmd sh sh extra' 'always cmd sh sh' \
+    'runtime exe sh sh' 'runtime gi Gtk sh'; do
+  printf '# a comment\n\n%s\n' "$bad" > "$T/bad"
+  rc=0; out=$(dn "$T/bad" deps 2>&1) || rc=$?
+  [ "$rc" = 1 ] || fail "deps on '$bad' exited $rc, want 1"
+  case $out in deps:3:*) ;; *) fail "'$bad' was not named: $out" ;; esac
+  out=$(dn "$T/bad" check 2>&1) || :
+  case $out in *"[FAIL] share/deps is malformed"*) ;;
+    *) fail "check on '$bad': $out" ;; esac
+done
+# check: a present runtime dep counts; a missing one FAILs naming its pkg,
+# or says "not an apt package" for -; a missing test dep only warns; an
+# optional one is never probed; a probe without its tool names the tool.
+printf '%s\n' 'runtime cmd cat coreutils' 'runtime file /nonexistent.x pkg-a' \
+  'runtime cmd no-such-cmd -' 'test cmd no-such-test pkg-t' \
+  'optional cmd no-such-opt pkg-o' 'runtime gst fakesink gst-tools' \
+  'runtime py no_such_module_x pkg-py' > "$T/mix"
+# (Its exit is not asserted: P5's own install checks fail on this PATH.)
+out=$(dn "$T/mix" check 2>&1) || :
+for w in '[FAIL] missing runtime dep: file /nonexistent.x (install pkg-a)' \
+    '[FAIL] missing runtime dep: cmd no-such-cmd (not an apt package' \
+    '[WARN] missing test dep: cmd no-such-test (install pkg-t)' \
+    '[FAIL] cannot probe gst fakesink: gst-inspect-1.0 is missing' \
+    '[FAIL] missing runtime dep: py no_such_module_x (install pkg-py)' \
+    '[OK]   1 runtime and test deps present; 1 optional not probed'; do
+  case $out in *"$w"*) ;; *) fail "check did not say '$w': $out" ;; esac
+done
+case $out in *no-such-opt*) fail "an optional dep was probed: $out" ;; esac
+# Test deps alone never fail the check.
+printf '%s\n' 'test cmd no-such-test pkg-t' > "$T/tonly"
+out=$(dn "$T/tonly" check 2>&1) || :
+case $out in
+  *"[FAIL] missing"*) fail "a test dep failed check: $out" ;;
+  *"[WARN] missing test dep"*) ;;
+  *) fail "test-only: $out" ;;
+esac
+# gi: a present namespace counts and an absent one is missing, when gi is.
+if python3 -I -c 'import gi' 2>/dev/null; then
+  printf '%s\n' 'runtime gi GLib-2.0 g' 'runtime gi NoSuchNs-9.9 pkg-gi' \
+    > "$T/gi"
+  out=$(dn "$T/gi" check 2>&1) || :
+  case $out in *"missing runtime dep: gi NoSuchNs-9.9 (install pkg-gi)"*) ;;
+    *) fail "an absent gi namespace: $out" ;; esac
+  case $out in *"[OK]   1 runtime and test deps present"*) ;;
+    *) fail "GLib-2.0 did not count: $out" ;; esac
+fi
+
+pass "payload, links, migration, uninstall, paths, system, published, deps"
