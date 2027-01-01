@@ -31,7 +31,8 @@ P1=$T/p1 P2=$T/p2 P3=$T/p3 P4=$T/p4
 # run <prefix> <verb>...
 run() {
   _p=$1; shift
-  env -i PATH="/usr/bin:/bin" HOME="$H" PREFIX="$_p" SEVERANCE_DEPS_LIST="$ND" \
+  env -i PATH="/usr/bin:/bin" HOME="$H" PREFIX="$_p" \
+    SEVERANCE_DEPS_LIST="${DL:-$ND}" \
     SEVERANCE_SHARED_BIN="${SB:-$T/no-shared-bin}" \
     XDG_BIN_HOME="$_p/bin" XDG_DATA_HOME="$_p/share" \
     XDG_CONFIG_HOME="$H/.config" NO_COLOR=1 sh "$HERE/setup.sh" "$@"
@@ -305,7 +306,7 @@ for bad in 'runtime cmd sh' 'runtime cmd sh sh extra' 'always cmd sh sh' \
   [ "$rc" = 1 ] || fail "deps on '$bad' exited $rc, want 1"
   case $out in deps:3:*) ;; *) fail "'$bad' was not named: $out" ;; esac
   out=$(dn "$T/bad" check 2>&1) || :
-  case $out in *"[FAIL] share/deps is malformed"*) ;;
+  case $out in *"[FAIL] bad is malformed"*) ;;
     *) fail "check on '$bad': $out" ;; esac
 done
 # check: a present runtime dep counts; a missing one FAILs naming its pkg,
@@ -320,12 +321,25 @@ out=$(dn "$T/mix" check 2>&1) || :
 for w in '[FAIL] missing runtime dep: file /nonexistent.x (install pkg-a)' \
     '[FAIL] missing runtime dep: cmd no-such-cmd (not an apt package' \
     '[WARN] missing test dep: cmd no-such-test (install pkg-t)' \
-    '[FAIL] cannot probe gst fakesink: gst-inspect-1.0 is missing' \
-    '[FAIL] missing runtime dep: py no_such_module_x (install pkg-py)' \
-    '[OK]   1 runtime and test deps present; 1 optional not probed'; do
+    '[FAIL] cannot probe gst fakesink: its tool is missing (install gstr' \
+    '[FAIL] missing runtime dep: py no_such_module_x (install pkg-py)'; do
   case $out in *"$w"*) ;; *) fail "check did not say '$w': $out" ;; esac
 done
 case $out in *no-such-opt*) fail "an optional dep was probed: $out" ;; esac
+case $out in *"deps present"*) fail "OK over a runtime miss: $out" ;; esac
+# All present: counted, with the optional ones.
+printf '%s\n' 'runtime cmd cat coreutils' 'optional cmd no-such-opt o' \
+  > "$T/allok"
+out=$(dn "$T/allok" check 2>&1) || :
+case $out in *"[OK]   1 runtime and test deps present; 1 optional not probed"*)
+  ;; *) fail "an all-present list: $out" ;; esac
+# The verdict: a clean install's check exits 0 on that list and 1 on a
+# runtime miss, so the deps section counts in check's exit.
+printf '%s\n' 'runtime cmd no-such-cmd pkg' > "$T/miss"
+P6=$T/p6; run "$P6" install > /dev/null 2>&1 || fail "install into $P6"
+rc=0; DL=$T/allok run "$P6" check > /dev/null 2>&1 || rc=$?
+rc2=0; DL=$T/miss run "$P6" check > /dev/null 2>&1 || rc2=$?
+[ "$rc:$rc2" = 0:1 ] || fail "check exited $rc (all present), $rc2 (a miss)"
 # Test deps alone never fail the check.
 printf '%s\n' 'test cmd no-such-test pkg-t' > "$T/tonly"
 out=$(dn "$T/tonly" check 2>&1) || :
@@ -341,6 +355,8 @@ if python3 -I -c 'import gi' 2>/dev/null; then
   out=$(dn "$T/gi" check 2>&1) || :
   case $out in *"missing runtime dep: gi NoSuchNs-9.9 (install pkg-gi)"*) ;;
     *) fail "an absent gi namespace: $out" ;; esac
+  printf '%s\n' 'runtime gi GLib-2.0 g' > "$T/gi1"
+  out=$(dn "$T/gi1" check 2>&1) || :
   case $out in *"[OK]   1 runtime and test deps present"*) ;;
     *) fail "GLib-2.0 did not count: $out" ;; esac
 fi

@@ -355,35 +355,12 @@ do_check() {
 
 # --- deps: share/deps, probed (shared-notes _install-placement.md) ----------
 # REPORTS, NEVER INSTALLS: installing is the owner's call (a human, or the
-# integrator's engine). A missing runtime dep FAILs naming its package; a
-# missing test dep warns; optional ones are counted, not probed.
+# integrator's engine). deps_report (the vendored canonical) renders it: a
+# missing runtime dep FAILs naming its package, a missing test dep warns,
+# optional ones are counted, not probed.
 _check_deps() {
   echo "== $PKG (system deps, share/deps) =="
-  if ! _cd_l=$(deps_lines < "$DEPS_LIST"); then
-    bad "share/deps is malformed (above): nothing probed"
-    return 0
-  fi
-  _cd_ok=0 _cd_opt=0 _cd_ifs=$IFS
-  IFS='
-'
-  for _cd in $_cd_l; do
-    IFS=$_cd_ifs
-    set -f
-    # shellcheck disable=SC2086  # the split IS the parse
-    set -- $_cd
-    set +f
-    if [ "$1" = optional ]; then _cd_opt=$((_cd_opt + 1)); continue; fi
-    _cd_r=0; deps_probe "$2" "$3" || _cd_r=$?
-    case $_cd_r:$1 in
-    0:*) _cd_ok=$((_cd_ok + 1)) ;;
-    3:runtime) bad "cannot probe $2 $3: $DEPS_TOOL is missing" ;;
-    3:test) warn "cannot probe test dep $2 $3: $DEPS_TOOL is missing" ;;
-    *:runtime) bad "missing runtime dep: $(deps_want "$2" "$3" "$4")" ;;
-    *:test) warn "missing test dep: $(deps_want "$2" "$3" "$4")" ;;
-    esac
-  done
-  IFS=$_cd_ifs
-  ok "$_cd_ok runtime and test deps present; $_cd_opt optional not probed"
+  deps_report "$DEPS_LIST" '  ' || RC=1
 }
 
 # Root EXECUTES this tree, so nothing in it may be writable by anyone else:
