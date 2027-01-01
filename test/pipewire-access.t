@@ -144,7 +144,11 @@ grep -q "admitted client .* as severance-acme" "$T/wp.log" ||
 # FAILS TOWARD THE OWNER: the fragment placed and the script MISSING. The
 # owner's WirePlumber must still run (a REQUIRED component would make it
 # exit, measured), and an enclave client must then get nothing at all.
+# Waited for, not just killed: a PipeWire still exiting holds the
+# socket's lockfile, and the new one then fails to start (measured under
+# parallel lanes: "unable to lock lockfile ... pipewire-0.lock").
 kill $PIDS 2>/dev/null || :
+wait $PIDS 2>/dev/null || :
 PIDS=
 rm -f "$T/data/wireplumber/scripts/severance-access.lua" "$T/bus"
 dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" \
