@@ -22,10 +22,13 @@ IB=$T/ibin; mkdir -p "$IB"
 printf '#!/bin/sh\nexit 0\n' > "$IB/valet-key"; chmod +x "$IB/valet-key"
 # SEVERANCE_SHARED_BIN is pinned to a dir that holds nothing: on a box
 # where severance IS published in /usr/local/bin, an unpinned run would
-# (correctly) not link it, and this case would be testing the box.
+# (correctly) not link it, and this case would be testing the box. The
+# deps list is pinned empty for the same reason: install probes it first.
+: > "$T/no-deps"
 inst() {   # <home> <verb>
   env -i PATH="$IB:/usr/bin:/bin" HOME="$1" \
-    SEVERANCE_SHARED_BIN="$T/no-shared-bin" "$SEV" "$2"
+    SEVERANCE_SHARED_BIN="$T/no-shared-bin" \
+    SEVERANCE_DEPS_LIST="$T/no-deps" "$SEV" "$2"
 }
 gget() {   # <home> -> the global include.path values
   env -i PATH="$IB:/usr/bin:/bin" HOME="$1" \

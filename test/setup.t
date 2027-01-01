@@ -296,7 +296,7 @@ out=$(env -i PATH=/usr/bin:/bin HOME="$H" sh "$HERE/setup.sh" deps) ||
 [ "$out" = "$(cat "$HERE/share/deps")" ] || fail "deps is not share/deps"
 rc=0; out=$(dn "$ND" deps --system 2>&1) || rc=$?
 [ "$rc" = 1 ] || fail "deps --system exited $rc, want 1 (one list)"
-case $out in *"deps takes no option"*) ;; *) fail "deps --system: $out" ;;
+case $out in *"deps takes only 'install'"*) ;; *) fail "deps --system: $out" ;;
 esac
 # A bad list exits 1 NAMING the line, never 2 ("not adopted").
 for bad in 'runtime cmd sh' 'runtime cmd sh sh extra' 'always cmd sh sh' \
@@ -326,6 +326,8 @@ for w in '[FAIL] missing runtime dep: file /nonexistent.x (install pkg-a)' \
   case $out in *"$w"*) ;; *) fail "check did not say '$w': $out" ;; esac
 done
 case $out in *no-such-opt*) fail "an optional dep was probed: $out" ;; esac
+case $out in *"run: $HERE/setup.sh deps install"*) ;;
+  *) fail "check's FAIL did not name the remedy: $out" ;; esac
 case $out in *"deps present"*) fail "OK over a runtime miss: $out" ;; esac
 # All present: counted, with the optional ones.
 printf '%s\n' 'runtime cmd cat coreutils' 'optional cmd no-such-opt o' \
@@ -361,4 +363,73 @@ if python3 -I -c 'import gi' 2>/dev/null; then
     *) fail "GLib-2.0 did not count: $out" ;; esac
 fi
 
-pass "payload, links, migration, uninstall, paths, system, published, deps"
+# --- deps install, and install's deps hook (deps_install, deps_ensure) ------
+# One runtime dep, a file the stub apt-get creates; sudo and apt only log.
+# The stub sudo resets the environment as the real one does, so the stubs
+# carry their paths baked in and a dropped pass-through cannot survive.
+mkdir -p "$T/dstub"
+printf '#!/bin/sh\necho "apt-get $*" >> %s\nshift\n' "'$T/dlog'" \
+  > "$T/dstub/apt-get"
+# shellcheck disable=SC2016  # the stub body: it expands when the stub runs
+printf '%s\n' 'for p; do : > "'"$T"'/dhave-${p#pkg-}"; done' \
+  >> "$T/dstub/apt-get"
+# shellcheck disable=SC2016  # the stub body: it expands when the stub runs
+printf '%s\n' '#!/bin/sh' 'echo "sudo $*" >> '"'$T/dlog'" \
+  'exec env -i PATH="$PATH" HOME="$HOME" "$@"' > "$T/dstub/sudo"
+chmod +x "$T/dstub/apt-get" "$T/dstub/sudo"
+printf 'runtime file %s pkg-a\n' "$T/dhave-a" > "$T/dlist"
+printf '%s\n' '# built from source, see the README' \
+  "runtime file $T/dhave-z -" > "$T/dlz"
+di() {   # <list> <args>: setup.sh with the stubs first on PATH, off a TTY
+  _l=$1; shift
+  env -i PATH="$T/dstub:/usr/bin:/bin" HOME="$H" PREFIX="$T/p7" \
+    SEVERANCE_DEPS_LIST="$_l" SEVERANCE_SHARED_BIN="$T/no-shared-bin" \
+    XDG_BIN_HOME="$T/p7/bin" XDG_DATA_HOME="$T/p7/share" \
+    ${DI+"DEPS_INTEGRATOR=$DI"} NO_COLOR=1 sh "$HERE/setup.sh" "$@" \
+    < /dev/null
+}
+for a in 'install bogus' 'install runtime bogus' 'nope'; do
+  rc=0; out=$(di "$T/dlist" deps $a 2>&1) || rc=$?
+  [ "$rc" = 1 ] || fail "deps $a exited $rc, want 1"
+done
+[ ! -e "$T/dlog" ] || fail "a refused deps verb ran apt: $(cat "$T/dlog")"
+di "$T/dlist" deps install > "$T/di.out" 2>&1 \
+  || fail "deps install failed: $(cat "$T/di.out")"
+[ -e "$T/dhave-a" ] || fail "deps install did not install the missing dep"
+grep -qx 'sudo apt-get install pkg-a' "$T/dlog" \
+  || fail "deps install was not one sudo apt-get: $(cat "$T/dlog")"
+grep -q 'needs root' "$T/di.out" \
+  || fail "deps install did not say root is needed: $(cat "$T/di.out")"
+# Scopes: a test dep is left alone by default and installed when named.
+printf 'test file %s pkg-b\n' "$T/dhave-b" > "$T/dlt"
+rm -f "$T/dlog"
+di "$T/dlt" deps install > /dev/null 2>&1 || fail "deps install, test list"
+[ ! -e "$T/dlog" ] || fail "a default deps install took a test dep"
+di "$T/dlt" deps install test > /dev/null 2>&1 \
+  || fail "deps install test failed"
+[ -e "$T/dhave-b" ] || fail "deps install test did not install the test dep"
+# A dep apt cannot provide is named with its comment, and fails.
+rc=0; out=$(di "$T/dlz" deps install 2>&1) || rc=$?
+[ "$rc" = 1 ] || fail "deps install with a - dep missing exited $rc"
+case $out in *"built from source"*) ;;
+  *) fail "the - dep's note was not shown: $out" ;; esac
+# install, off a terminal: names the command, runs no apt, places nothing.
+rm -f "$T/dlog" "$T/dhave-a"
+rc=0; out=$(di "$T/dlist" install 2>&1) || rc=$?
+[ "$rc" != 0 ] || fail "an install off a terminal with a dep missing passed"
+case $out in *'deps install (it needs root'*) ;;
+  *) fail "the failed install did not name the command: $out" ;; esac
+[ ! -e "$T/dlog" ] || fail "an install off a terminal ran apt"
+[ ! -e "$T/p7/share/severance" ] || fail "a failed deps hook placed a payload"
+# Under an integrator, or for a - dep alone, a miss only warns.
+out=$(DI=drydock di "$T/dlist" install 2>&1) \
+  || fail "under an integrator, a missing dep failed the install: $out"
+case $out in *'WARNING: missing runtime dep'*) ;;
+  *) fail "under an integrator, the miss was not named: $out" ;; esac
+[ ! -e "$T/dlog" ] || fail "an install under an integrator ran apt"
+out=$(di "$T/dlz" install 2>&1) || fail "a - dep failed the install: $out"
+case $out in *'WARNING: missing runtime dep'*) ;;
+  *) fail "a missing - dep was not named: $out" ;; esac
+
+pass "payload, links, migration, uninstall, paths, system, published, deps,"\
+" deps install"

@@ -76,6 +76,7 @@ decision.
 ## Install
 
     ./setup.sh check             # names any system dep missing here
+    ./setup.sh deps install      # install the missing ones (sudo apt-get)
     ./setup.sh install           # place the payload, link bin + man
     # ensure ~/.local/bin is on PATH
 
@@ -86,8 +87,11 @@ them: one per line, `<scope> <kind> <arg> <pkg>`, the scope `runtime`,
 `test` or `optional`, the probe (`cmd`, `file`, `py`, `gi`, `gst`) the
 truth and `<pkg>` the Ubuntu package (`-` when apt has none, such as the
 compositor plugin). `check` probes them and never installs: a missing
-runtime dep fails naming its package, a missing test dep warns. Installing
-them is yours, or your provisioner's.
+runtime dep fails naming its package, a missing test dep warns. `./setup.sh
+deps install [runtime|test|optional...]` (default runtime) says what is
+missing and runs `sudo apt-get install` for it; `install` runs it first on
+a terminal, and off one names it and stops (a provisioner setting
+`DEPS_INTEGRATOR` installs them itself, so there it only warns).
 
 `setup.sh` is the installer. It **places a copy** of the package at
 `~/.local/share/severance` (the *payload*) and links `~/.local/bin/severance`,

@@ -9,6 +9,9 @@
 #   ./setup.sh paths       every root this package owns (KIND<TAB>PATH)
 #   ./setup.sh deps        the system deps (share/deps), the same in both
 #                          modes; `check` probes them and never installs
+#   ./setup.sh deps install [runtime|test|optional...]
+#                          install the missing ones (default runtime)
+#                          with sudo apt-get; `install` offers it
 #   ./setup.sh test        run the in-repo test suite (test/run)
 #   ./setup.sh version     the packaged version
 #   ./setup.sh system-tools  the SHARED commands, one per line, so an
@@ -56,11 +59,26 @@ SYSTEM_TOOLS=${SYSTEM_TOOLS-severance}
 # Where an integrator PUBLISHES a shared command: one link per command into
 # the shared tree. A test seam, like the rest.
 SHARED_BIN=${SEVERANCE_SHARED_BIN:-/usr/local/bin}
-# ONE LIST, the same in both modes: `deps` takes no option at all.
-if [ "${1:-}" = deps ] && [ -n "${2:-}" ]; then
-  echo "setup.sh: deps takes no option ('$2'): one list, both modes" >&2
-  exit 1
-fi
+# _deps_verb deps [install [scope...]]: the list, or installing from it
+# (deps_install: what is missing, that root is needed, then sudo apt-get).
+# ONE LIST, the same in both modes, so it is dispatched before the --system
+# parse. Any other argument is refused with 1: 2 would read as "not adopted".
+# The bare list is validated before it is printed: a consumer trusts exit 0.
+_deps_verb() {
+  if [ "$#" -le 1 ]; then
+    deps_lines < "$DEPS_LIST" > /dev/null || exit 1
+    cat "$DEPS_LIST"; exit 0
+  fi
+  [ "$2" = install ] || {
+    echo "setup.sh: deps takes only 'install' ('$2'): one list" >&2; exit 1; }
+  shift 2
+  for _ds; do
+    case $_ds in runtime|test|optional) ;;
+      *) echo "setup.sh: deps install: no scope '$_ds'" >&2; exit 1 ;; esac
+  done
+  deps_install "$DEPS_LIST" "$@"; exit
+}
+[ "${1:-}" != deps ] || _deps_verb "$@"
 _sys=0
 case ${2:-} in
   '') ;;
@@ -245,6 +263,9 @@ _wiring_hint() {
 }
 
 do_install() {
+  # Deps first, before anything is placed: on a terminal the missing ones
+  # are installed (sudo asks); off one the command is named and this fails.
+  deps_ensure "$DEPS_LIST" "$0" || return 1
   mkdir -p "$_bin" "$_shr"
   _payload_stage || return 1
   for _c in $(_cmds); do
@@ -354,13 +375,13 @@ do_check() {
 }
 
 # --- deps: share/deps, probed (shared-notes _install-placement.md) ----------
-# REPORTS, NEVER INSTALLS: installing is the owner's call (a human, or the
-# integrator's engine). deps_report (the vendored canonical) renders it: a
-# missing runtime dep FAILs naming its package, a missing test dep warns,
-# optional ones are counted, not probed.
+# REPORTS, NEVER INSTALLS: installing is `deps install` (a human) or the
+# integrator's engine; a FAIL names that remedy. deps_report (the vendored
+# canonical) renders it: a missing runtime dep FAILs naming its package, a
+# missing test dep warns, optional ones are counted, not probed.
 _check_deps() {
   echo "== $PKG (system deps, share/deps) =="
-  deps_report "$DEPS_LIST" '  ' || RC=1
+  deps_report "$DEPS_LIST" '  ' "$0" || RC=1
 }
 
 # Root EXECUTES this tree, so nothing in it may be writable by anyone else:
@@ -411,16 +432,13 @@ do_paths() {
 }
 
 _U="usage: setup.sh [install|uninstall|check|paths [--system]|deps|test"
-_U="$_U|version|system-tools]"
+_U="$_U|version|system-tools]
+       setup.sh deps install [runtime|test|optional...]"
 case "${1:-help}" in
   install)   do_install ;;
   uninstall) do_uninstall ;;
   check)     do_check; exit "$RC" ;;
   paths)     do_paths ;;
-  # The list is validated before it is printed: a consumer trusts exit 0.
-  # Exit 1, never 2, when it is bad (2 reads as "not adopted").
-  deps)      deps_lines < "$DEPS_LIST" > /dev/null || exit 1
-             cat "$DEPS_LIST" ;;
   system-tools) for _st in $SYSTEM_TOOLS; do printf '%s\n' "$_st"; done ;;
   test)      exec sh "$_root/test/run" ;;
   version)   _v=$(git -C "$_root" describe --tags --always 2>/dev/null || true)
