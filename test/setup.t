@@ -286,10 +286,17 @@ unset SB
 dn() {   # <list> <args>: setup.sh with that deps list and a bare PATH
   _l=$1; shift
   env -i PATH="$T/dbin" HOME="$H" PREFIX="$P5" SEVERANCE_SHARED_BIN="$T/sb" \
+    DEPS_OS_RELEASE="$T/os-release" \
     SEVERANCE_DEPS_LIST="$_l" NO_COLOR=1 /bin/sh "$HERE/setup.sh" "$@"
 }
 mkdir -p "$T/dbin"
-for c in dirname python3 cat; do ln -s "$(command -v "$c")" "$T/dbin/$c"; done
+for c in dirname python3 cat sed; do
+  ln -s "$(command -v "$c")" "$T/dbin/$c"
+done
+# The wording is per distro (os-release, and its manager on PATH): pinned
+# to an apt one, never the box's. This apt-get is never run.
+printf 'ID=ubuntu\nID_LIKE=debian\n' > "$T/os-release"
+printf '#!/bin/sh\nexit 1\n' > "$T/dbin/apt-get"; chmod +x "$T/dbin/apt-get"
 # The real list: printed verbatim, exit 0, the same with no seam at all.
 out=$(env -i PATH=/usr/bin:/bin HOME="$H" sh "$HERE/setup.sh" deps) ||
   fail "setup.sh deps exited non-zero on the shipped list"
@@ -383,6 +390,7 @@ printf '%s\n' '# built from source, see the README' \
 di() {   # <list> <args>: setup.sh with the stubs first on PATH, off a TTY
   _l=$1; shift
   env -i PATH="$T/dstub:/usr/bin:/bin" HOME="$H" PREFIX="$T/p7" \
+    DEPS_OS_RELEASE="$T/os-release" \
     SEVERANCE_DEPS_LIST="$_l" SEVERANCE_SHARED_BIN="$T/no-shared-bin" \
     XDG_BIN_HOME="$T/p7/bin" XDG_DATA_HOME="$T/p7/share" \
     ${DI+"DEPS_INTEGRATOR=$DI"} NO_COLOR=1 sh "$HERE/setup.sh" "$@" \

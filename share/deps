@@ -53,6 +53,7 @@ test cmd  pactl           pulseaudio-utils
 test cmd  pacat           pulseaudio-utils
 test cmd  parecord        pulseaudio-utils
 test cmd  gst-launch-1.0  gstreamer1.0-tools
-test gst  pipewiresink    gstreamer1.0-pipewire
+# pacman cannot map a gst element to its package
+test gst  pipewiresink    gstreamer1.0-pipewire pacman:gst-plugin-pipewire
 # provision.t: ksh keeps a prefixed assignment past a function call
 test cmd  ksh             ksh
