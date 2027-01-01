@@ -24,9 +24,7 @@ mkdir -p "$SH/acme/enclave" "$APPS" "$T/home/.local/share" "$T/bin" \
 ME=$(id -un)
 
 PIDS=
-_C="'$T'"
-# shellcheck disable=SC2064
-trap 'kill $PIDS 2>/dev/null || :; rm -rf '"$_C" EXIT INT TERM
+scratch_on_exit 'kill $PIDS 2>/dev/null'
 
 waitfor() {   # <test> <what>
   _i=0

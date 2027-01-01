@@ -2,8 +2,9 @@
 # by each.
 #
 # Call `harness_init <name>`: sets HERE (the repo root, so a test reaches
-# libexec/<lib>.sh and bin/severance), a private scratch dir T
-# (removed on exit), and pass/fail. Pure string logic; nothing outside T is
+# libexec/<lib>.sh and bin/severance), a private scratch dir T (removed on
+# exit, by the vendored scratch_lib), and pass/skip/fail. Pure string logic;
+# nothing outside T is
 # touched. POSIX sh; run one with `sh test/<name>.t` or all with test/run.
 harness_init() {   # <name>
   # A test run on its own is jailed too (test/run already is).
@@ -11,8 +12,13 @@ harness_init() {   # <name>
     exec "$(dirname -- "$0")/jail" sh "$0"
   TEST_NAME=$1
   HERE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-  T=$(mktemp -d)
-  trap 'rm -rf "$T"' EXIT INT TERM
+  # T, and the one EXIT trap removing it by its literal path. More cleanup
+  # is `scratch_on_exit 'CMD'`, never a second trap: that replaces this one.
+  . "$HERE/test/scratch_lib"
+  scratch_init "severance-$1"
 }
 pass() { printf 'ok   %s%s\n' "$TEST_NAME" "${1:+ ($1)}"; }
+# A test that could check NOTHING here says so: the runner counts a skip
+# apart from a pass. One that checked part of it passes, saying what not.
+skip() { printf 'skip %s (%s)\n' "$TEST_NAME" "$1"; exit 0; }
 fail() { printf 'FAIL %s: %s\n' "$TEST_NAME" "$1" >&2; exit 1; }

@@ -14,20 +14,17 @@ set -eu
 harness_init pipewire-access
 
 for c in pipewire wireplumber pw-dump gst-launch-1.0 dbus-daemon; do
-  command -v "$c" >/dev/null 2>&1 || { pass "skipped: no $c here"; exit 0; }
+  command -v "$c" >/dev/null 2>&1 || skip "no $c here"
 done
 gst-inspect-1.0 pipewiresink >/dev/null 2>&1 ||
-  { pass "skipped: no gstreamer pipewire plugin here"; exit 0; }
+  skip "no gstreamer pipewire plugin here"
 STOCK=/usr/share/pipewire/pipewire.conf
-[ -r "$STOCK" ] || { pass "skipped: no $STOCK here"; exit 0; }
+[ -r "$STOCK" ] || skip "no $STOCK here"
 
 PIDS=
 # Every background process is started with `&` on the command itself, so
-# $! is that process; all are killed by pid. The scratch dir is BAKED into
-# the trap when it is armed, never expanded at fire time.
-_C="'$T'"
-# shellcheck disable=SC2064
-trap 'kill $PIDS 2>/dev/null || :; rm -rf '"$_C" EXIT INT TERM
+# $! is that process; all are killed by pid, at exit.
+scratch_on_exit 'kill $PIDS 2>/dev/null'
 
 mkdir -m 0700 "$T/run"
 WC=$T/config/wireplumber/wireplumber.conf.d

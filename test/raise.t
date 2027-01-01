@@ -30,9 +30,7 @@ MYUID=$(id -u)
 [ "$(stat -c %u /usr)" != "$MYUID" ] || fail "/usr is this test's own uid"
 
 PIDS=
-_C="'$T'"
-# shellcheck disable=SC2064
-trap 'kill $PIDS 2>/dev/null || :; rm -rf '"$_C" EXIT INT TERM
+scratch_on_exit 'kill $PIDS 2>/dev/null'
 
 waitfor() {   # <test> <what>
   _i=0

@@ -11,22 +11,17 @@ harness_init notify
 
 N=$HERE/libexec/severance-notify
 for c in dbus-daemon gdbus; do
-  command -v "$c" >/dev/null 2>&1 || { pass "skipped: no $c here"; exit 0; }
+  command -v "$c" >/dev/null 2>&1 || skip "no $c here"
 done
 python3 -I -c 'import gi; gi.require_version("Gio", "2.0")' 2>/dev/null ||
-  { pass "skipped: no python3-gi here"; exit 0; }
+  skip "no python3-gi here"
 
 OB=unix:path=$T/ownbus EB=unix:path=$T/enclbus
 mkdir -p "$T/share/acme"
 PIDS=
 # Every background process is started with `&` on the command itself, so
-# $! is that process; all are killed by pid. The scratch dir is BAKED into
-# the trap when it is armed, never expanded at fire time.
-_C="'$T'"
-# shellcheck disable=SC2064
-# `|| :` because some have exited by then, and in dash a failing command
-# in an EXIT trap becomes the script's exit status (measured: ok, then 1).
-trap 'kill $PIDS 2>/dev/null || :; rm -rf '"$_C" EXIT INT TERM
+# $! is that process; all are killed by pid, at exit.
+scratch_on_exit 'kill $PIDS 2>/dev/null'
 
 dbus-daemon --session --nofork --address="$OB" > /dev/null 2>&1 &
 OBUS=$!; PIDS="$PIDS $OBUS"

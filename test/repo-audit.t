@@ -8,7 +8,7 @@ set -eu
 . "$(dirname "$0")/harness_lib"
 harness_init repo-audit
 
-command -v git >/dev/null 2>&1 || { pass "skipped: no git here"; exit 0; }
+command -v git >/dev/null 2>&1 || skip "no git here"
 mkdir -p "$T/bin" "$T/enclaves" "$T/homes/alice-acme/src" "$T/owner/src"
 printf 'owner=alice\ngit_remote_glob=*:work-org/*\n' > "$T/enclaves/acme"
 printf 'owner=alice\n' > "$T/enclaves/noglob"

@@ -14,16 +14,15 @@ harness_init tray
 
 R=$HERE/libexec/severance-tray
 command -v dbus-daemon >/dev/null 2>&1 ||
-  { pass "skipped: no dbus-daemon here"; exit 0; }
+  skip "no dbus-daemon here"
 python3 -I -c 'import gi; gi.require_version("Gio", "2.0")' 2>/dev/null ||
-  { pass "skipped: no python3-gi here"; exit 0; }
+  skip "no python3-gi here"
 
 PIDS=
 # Every background process is started with `&` on the command itself, so
-# $! is that process; all are killed by pid. The scratch dir is BAKED into
-# the trap when it is armed, never expanded at fire time.
+# $! is that process; all are killed by pid, at exit.
 # A relay that fails to clean up leaves a tray-bus daemon nobody started
-# here, so the trap also stops any whose config lived under $T.
+# here, so exit also stops any whose config lived under $T.
 orphans() {   # <run dir>: tray-bus daemons whose config lived there
   for _p in $(pgrep -x dbus-daemon || :); do
     tr '\0' ' ' 2>/dev/null < "/proc/$_p/cmdline" | grep -qF "$1/" &&
@@ -31,10 +30,7 @@ orphans() {   # <run dir>: tray-bus daemons whose config lived there
   done
   :
 }
-_C="'$T'"
-# shellcheck disable=SC2064
-trap 'kill $PIDS $(orphans '"$_C"') 2>/dev/null || :; rm -rf '"$_C" \
-  EXIT INT TERM
+scratch_on_exit 'kill $PIDS $(orphans "$T") 2>/dev/null'
 
 EB=unix:path=$T/encbus
 SOCK=$T/share/acme/enclave/tray-bus

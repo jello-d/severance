@@ -29,13 +29,8 @@ mkdir -p "$SH/acme/enclave" && mkdir -m 0700 "$ERT"
 
 PIDS=
 # Every background process is started with `&` on the command itself, so
-# $! is that process; all are killed by pid. The scratch dir is BAKED into
-# the trap when it is armed, never expanded at fire time. `|| :` because
-# some have exited by then, and in dash a failing command in an EXIT trap
-# becomes the script's exit status.
-_C="'$T'"
-# shellcheck disable=SC2064
-trap 'kill $PIDS 2>/dev/null || :; rm -rf '"$_C" EXIT INT TERM
+# $! is that process; all are killed by pid, at exit.
+scratch_on_exit 'kill $PIDS 2>/dev/null'
 
 waitfor() {   # <test> <what>
   _i=0

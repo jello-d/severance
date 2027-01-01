@@ -15,8 +15,7 @@ harness_init work-session
 WS=$HERE/libexec/work-session
 _rel=user-environment-generators/30-systemd-environment-d-generator
 if [ ! -x "/usr/lib/systemd/$_rel" ] && [ ! -x "/lib/systemd/$_rel" ]; then
-  pass "skipped: no systemd environment.d generator here"
-  exit 0
+  skip "no systemd environment.d generator here"
 fi
 # The cases below read ONLY the real environment.d generator's directory,
 # never the box's whole search path: a box may carry other generators (a

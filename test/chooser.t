@@ -84,9 +84,17 @@ env -u WAYLAND_DISPLAY -u DISPLAY -u WAYFIRE_SOCKET XDG_RUNTIME_DIR="$RUN" \
   WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 \
   WLR_RENDERER=pixman "$WF" -c "$T/wf.ini" > "$T/wf.log" 2>&1 &
 WFP=$!
-_C="'$T'"
-# shellcheck disable=SC2064
-trap "kill $WFP 2>/dev/null || :; rm -rf $_C" EXIT INT TERM
+# WAYFIRE IS REAPED BEFORE ITS FILES GO: removed under it as it stops, it
+# crashes and its backtrace outlives the test (7 of 8 runs, measured).
+# Bounded, never `fail`: this runs at exit.
+reaped() {   # <pid>: wait up to 5s for a child to exit (a zombie has)
+  _i=0
+  while [ -e "/proc/$1" ] && [ "$_i" -lt 50 ] &&
+    [ "$(cut -d' ' -f3 "/proc/$1/stat" 2>/dev/null)" != Z ]; do
+    sleep 0.1; _i=$((_i + 1))
+  done
+}
+scratch_on_exit 'kill $WFP 2>/dev/null; reaped $WFP'
 WLD= i=0
 while [ -z "$WLD" ] && [ "$i" -lt 100 ]; do
   for s in "$RUN"/wayland-*; do [ -S "$s" ] && WLD=${s##*/}; done
@@ -102,19 +110,8 @@ env WAYLAND_DISPLAY="$WLD" XDG_RUNTIME_DIR="$RUN" \
   SEVERANCE_SHARE_ROOT="$T/share" "$HERE/libexec/severance-display" acme \
   > "$T/display.log" 2>&1 &
 DP=$!
-# WAYFIRE IS REAPED BEFORE ITS FILES GO: removed under it as it stops, it
-# crashes and its backtrace outlives the test (7 of 8 runs, measured).
-# Bounded, never `fail`: this runs in the trap.
-reaped() {   # <pid>: wait up to 5s for a child to exit (a zombie has)
-  _i=0
-  while [ -e "/proc/$1" ] && [ "$_i" -lt 50 ] &&
-    [ "$(cut -d' ' -f3 "/proc/$1/stat" 2>/dev/null)" != Z ]; do
-    sleep 0.1; _i=$((_i + 1))
-  done
-}
-# shellcheck disable=SC2064
-trap "kill $DP $SP $WFP 2>/dev/null || :; reaped $WFP; rm -rf $_C" \
-  EXIT INT TERM
+# Runs first (the last added does), so wayfire outlives its clients.
+scratch_on_exit 'kill $DP $SP 2>/dev/null'
 i=0
 until grep -q '^ready' "$T/display.log" 2>/dev/null; do
   i=$((i + 1)); [ "$i" -lt 50 ] || fail "no enclave socket"
